@@ -242,6 +242,8 @@ export default function App() {
 
   // ── overlay panel state (settings, about) ──
   const [overlayPanel, setOverlayPanel] = useState<string | null>(null);
+  const overlayPanelRef = useRef(overlayPanel);
+  overlayPanelRef.current = overlayPanel;
   const handleOpenOverlay = useCallback((panelName: string) => {
     setOverlayPanel(panelName);
   }, []);
@@ -1444,15 +1446,16 @@ export default function App() {
           ws.switchSession(sid);
         } catch (err) {
           console.error('[handleSend] sessionCreate failed, aborting send:', err);
-          return; // 对齐 Hermes: 建会话失败 → 中止发送
+          notifyError(err, '发送失败：无法创建会话');
+          return false;
         }
       }
       const synced = await uploadUnuploaded(sid);
       // 🔴 2026-08-22：会话就绪门禁（上方）已保证 sid 对后端就绪——正常不再
       // 出现 session not found；若仍失败（非会话类错误），明确提示，不静默。
       if (!synced.ok) {
-        alert(`图片上传失败：${synced.error || '未知错误'}，请重试`);
-        return; // 对齐 Hermes: 附件同步失败 → 中止发送
+        notifyError(new Error(synced.error || '未知错误'), '图片上传失败，请重试');
+        return false;
       }
       // 🔴 2026-08-13 深度审查竞态修复：上传 await 期间用户可能切 Agent/会话——
       // 旧附件（图片内容/文件引用）不得发到新会话（跨 Agent 内容串台）。
@@ -1472,7 +1475,7 @@ export default function App() {
         // 🔴 2026-10-21：chip 留在界面 → 必须退回"待上传"，否则 uploaded=true
         // 会让下一次发送跳过重新 attach（chip 还在、模型收不到图）。
         markUnuploaded(synced.paths);
-        return;
+        return false;
       }
     }
 
@@ -1505,6 +1508,7 @@ export default function App() {
         clearFilesAttachment();
       }
     }
+    return consumed;
   }, [rawHandleSend, attachedImages, clearImages, isSendingRef, sess.sessionId, sess, currentProfile, uploadUnuploaded, markUnuploaded, attachedFiles, clearFilesAttachment]);
 
   // start_chat（桌面工具）用最新渲染的发送/新建闭包，effect 只挂一次不能直接捕获
@@ -1606,8 +1610,11 @@ export default function App() {
     if (!it || it.kind !== 'sudo') return;
     try {
       await call('sudo_respond', { request_id: it.data.request_id, password });
-    } catch { /* 静默处理 */ }
-    removeInteraction(sessionId);
+      removeInteraction(sessionId);
+    } catch (e) {
+      // 后端没收到密码时保留卡片，让用户可重试，而不是假装已提交。
+      notifyError(e, '密码提交失败');
+    }
   }, [pendingInteractions, removeInteraction]);
 
   // ── secret done（2026-08-17 阶段4：按会话参数化）──
@@ -1616,8 +1623,10 @@ export default function App() {
     if (!it || it.kind !== 'secret') return;
     try {
       await call('secret_respond', { request_id: it.data.request_id, value });
-    } catch { /* 静默处理 */ }
-    removeInteraction(sessionId);
+      removeInteraction(sessionId);
+    } catch (e) {
+      notifyError(e, '凭据提交失败');
+    }
   }, [pendingInteractions, removeInteraction]);
 
   // ── command center navigation ──
@@ -1647,6 +1656,8 @@ export default function App() {
   // ── keyboard shortcuts ──
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      // 输入框内的补全弹层已处理 Escape 时，不要再把输入框失焦。
+      if (e.defaultPrevented) return;
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key === 'n') { e.preventDefault(); gridAwareNewSession(); }
       if (mod && e.key === 'w') {
@@ -1659,6 +1670,10 @@ export default function App() {
           return;
         }
         e.preventDefault();
+        if (overlayPanelRef.current === 'settings' && isSettingsDirty()
+          && !window.confirm('当前设置页有未保存的修改，确定关闭？')) {
+          return;
+        }
         tauriWindow?.close();
       }
       if (mod && e.key === 'l') { e.preventDefault(); (document.getElementById('input') as HTMLElement)?.focus(); }

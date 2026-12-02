@@ -117,6 +117,7 @@ export default function ModelSettings({
   // 🔴 图像生成（对齐 Hermes ModelCatalogPicker：后端目录 + 点击即存）
   const [imageGen, setImageGen] = useState<ToolsetModelsResponse | null>(null);
   const [imageLoading, setImageLoading] = useState(false);
+  const [imageLoadError, setImageLoadError] = useState<string | null>(null);
   const [imageSaving, setImageSaving] = useState<string | null>(null);
   // 空态自定义创建展开态
   const [showCustomCreate, setShowCustomCreate] = useState(false);
@@ -127,9 +128,14 @@ export default function ModelSettings({
 
   const loadImageGen = useCallback(async () => {
     setImageLoading(true);
-    const res = await getToolsetModels('image_gen');
-    if (res) setImageGen(res);
-    setImageLoading(false);
+    setImageLoadError(null);
+    try {
+      setImageGen(await getToolsetModels('image_gen'));
+    } catch (e: any) {
+      setImageLoadError(e?.message || '读取媒体模型目录失败');
+    } finally {
+      setImageLoading(false);
+    }
   }, []);
 
   // 切到图像生成 tab 时加载目录（Hermes 同：进入区块才拉取）
@@ -833,6 +839,13 @@ export default function ModelSettings({
           </div>
           {imageLoading ? (
             <p className="text-xs text-muted-foreground/60">加载模型目录…</p>
+          ) : imageLoadError ? (
+            <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
+              <span className="min-w-0 flex-1">{imageLoadError}</span>
+              <button type="button" className="shrink-0 underline underline-offset-2" onClick={() => void loadImageGen()}>
+                重试
+              </button>
+            </div>
           ) : !imageGen || !imageGen.has_models ? (
             <p className="text-xs text-muted-foreground/60">该工具集暂无可用模型目录。</p>
           ) : (
@@ -865,6 +878,7 @@ export default function ModelSettings({
                             <button
                               key={m.id}
                               type="button"
+                              aria-pressed={active}
                               disabled={saving || !implemented}
                               onClick={() => void pickImageModel(m.id)}
                               title={implemented ? `${m.display} — ${m.api_path || ''}` : `${m.display}（后端待接入）— ${m.api_path || ''}`}

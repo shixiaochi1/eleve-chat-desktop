@@ -1019,8 +1019,8 @@ export async function setBotRoomHolds(
 }
 
 /**
- * 私聊「新话题」：把当前 canonical 轮转为历史（`Bot Chat #N`，仍可回看），
- * 新建一条空 canonical 并返回其 session_id。
+ * 私聊「新话题」：把当前 canonical 轮转为历史（`Bot Chat 话题 #N`，仍可回看），
+ * 新建一条空 canonical 并返回其 session_id；压缩产生的 `Bot Chat #N` 仍是当前 canonical。
  *
  * 用于"N 件事不在同一个上下文里说"——单 canonical 会无限累积（实测 284 条 /
  * 17 万 token）；新话题 = 零历史的新会话，DM 落点自动指向它。
@@ -1286,6 +1286,17 @@ export async function fetchBotRoomEvents(
     latest_seq: data?.latest_seq ?? 0,
     has_more: !!data?.has_more,
   };
+}
+
+/** 权威未决交互 request_id（Hermes groups.state.driver_status.pending_actions）。
+ *  只返回带 request_id 的 approval/clarify 动作，retry 任务不属于交互卡。 */
+export async function fetchBotRoomPendingInteractionIds(roomId: string): Promise<string[]> {
+  const data = await call('bot_rooms_state', { room_id: roomId });
+  const actions = data?.driver_status?.pending_actions;
+  if (!Array.isArray(actions)) return [];
+  return [...new Set(actions
+    .map((action: any) => String(action?.request_id || ''))
+    .filter(Boolean))];
 }
 
 /** 🔴 2026-10-24（对齐 Hermes `group-external-writes.ts` #93813「打开房间时」

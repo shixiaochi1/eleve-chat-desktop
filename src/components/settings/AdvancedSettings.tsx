@@ -8,6 +8,7 @@ import { Wrench, MessageSquare, ScrollText, Users, Timer, History, Terminal } fr
 import { SectionCard, SettingRow, SettingField, SettingsSaveBar } from './SettingBlocks';
 import { selectCls } from '@/lib/ui-styles';
 import { setSettingsDirty } from '../../store/settings-dirty';
+import SettingsLoadFailure from './SettingsLoadFailure';
 
 /**
  * AdvancedSettings — 高级设置
@@ -42,6 +43,7 @@ export default function AdvancedSettings({ onSaved }: { onSaved?: () => void }) 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     loadConfig();
@@ -58,6 +60,7 @@ export default function AdvancedSettings({ onSaved }: { onSaved?: () => void }) 
       const checkpoints = agent.checkpoints || {};
       const sessions = bc.sessions || {};
 
+      setLoadFailed(false);
       setConfig({
         max_turns: agent.max_turns ?? 90,
         api_max_retries: agent.api_max_retries ?? 3,
@@ -82,6 +85,7 @@ export default function AdvancedSettings({ onSaved }: { onSaved?: () => void }) 
       });
       setLoaded(true);
     } catch {
+      setLoadFailed(true);
       setLoaded(true);
     }
     setLoading(false);
@@ -93,6 +97,10 @@ export default function AdvancedSettings({ onSaved }: { onSaved?: () => void }) 
   };
 
   const handleSave = async () => {
+    if (loadFailed) {
+      notifyError(new Error('未能读取现有高级配置'), '保存失败');
+      return;
+    }
     setSaving(true);
     try {
       await call('update_config', {
@@ -152,6 +160,7 @@ export default function AdvancedSettings({ onSaved }: { onSaved?: () => void }) 
 
   return (
     <div className="max-w-2xl">
+      {loadFailed && <SettingsLoadFailure onRetry={() => void loadConfig()} />}
       {/* ══════════ Agent 运行 ══════════ */}
       <SectionCard icon={Wrench} title="Agent 运行" desc="轮次、重试与工具执行策略">
         <SettingField label="最大轮次" desc="单次对话中 Agent 主动执行的最大轮次数（默认 90）。">
@@ -310,7 +319,7 @@ export default function AdvancedSettings({ onSaved }: { onSaved?: () => void }) 
 
       {/* 保存按钮 */}
       <SettingsSaveBar>
-        <Button variant="default" size="sm" disabled={saving} onClick={handleSave}>
+        <Button variant="default" size="sm" disabled={saving || loadFailed} onClick={handleSave}>
           {saving ? '保存中…' : '保存配置'}
         </Button>
       </SettingsSaveBar>

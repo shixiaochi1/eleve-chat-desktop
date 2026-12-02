@@ -33,6 +33,7 @@ import { useAgentPanelFilters, type AgentPanelFilterState } from '../hooks/useAg
 import { gatewayOptions } from '../lib/roster-filter';
 import { openRemoteBotChat } from '../lib/bot-open';
 import { attentionKey } from '../hooks/useBotAttention';
+import { unreadKey, useBotUnread } from '../hooks/useBotUnread';
 import { BotAttentionBadge } from './bots/BotAttentionBadge';
 import {
   refreshRooms,
@@ -72,6 +73,48 @@ function loadCollapse(): CollapseState {
     /* 存储禁用/损坏 → 默认全展开 */
   }
   return { rooms: false };
+}
+
+function RemoteAgentChatRow({ row, opening, disabled, onOpen }: {
+  row: UnionRosterRow;
+  opening: boolean;
+  disabled: boolean;
+  onOpen: () => void;
+}) {
+  const unread = useBotUnread(unreadKey(row.entry));
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onOpen}
+      className={cn(
+        'w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md text-left',
+        'hover:bg-accent/30 transition-colors disabled:opacity-40 disabled:cursor-not-allowed',
+      )}
+      title={
+        row.reachable
+          ? `打开 @${row.entry.handle} 的远端私聊（${row.connectionLabel}）`
+          : `连接「${row.connectionLabel}」当前不可达`
+      }
+    >
+      <span className="flex items-center gap-1.5 min-w-0">
+        <span
+          className={cn(
+            'w-1.5 h-1.5 rounded-full shrink-0',
+            row.entry.busy ? 'bg-emerald-500' : 'bg-muted-foreground/40',
+          )}
+        />
+        <span className={cn('text-xs truncate', unread ? 'font-semibold text-foreground' : 'text-foreground')}>
+          @{row.entry.handle}
+        </span>
+        {unread && <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0" aria-label="未读私聊" />}
+        <BotAttentionBadge rowKey={attentionKey(row.connectionId, row.entry.profile)} />
+      </span>
+      <span className={cn('text-[10px] truncate', unread ? 'text-red-500' : 'text-muted-foreground')}>
+        {opening ? '连接中…' : row.connectionLabel}
+      </span>
+    </button>
+  );
 }
 
 export default function AgentsPanel(props: AgentsPanelProps) {
@@ -188,40 +231,14 @@ export default function AgentsPanel(props: AgentsPanelProps) {
           <div className="overflow-y-auto px-1 pb-1">
             {remoteBots.map((row) => {
               const key = `${row.connectionId}:${row.entry.profile}`;
-              const opening = openingRemote === key;
               return (
-                <button
+                <RemoteAgentChatRow
                   key={key}
-                  type="button"
+                  row={row}
+                  opening={openingRemote === key}
                   disabled={!row.reachable || openingRemote !== null}
-                  onClick={() => void handleOpenRemote(row)}
-                  className={cn(
-                    'w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md text-left',
-                    'hover:bg-accent/30 transition-colors disabled:opacity-40 disabled:cursor-not-allowed',
-                  )}
-                  title={
-                    row.reachable
-                      ? `打开 @${row.entry.handle} 的远端私聊（${row.connectionLabel}）`
-                      : `连接「${row.connectionLabel}」当前不可达`
-                  }
-                >
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className={cn(
-                        'w-1.5 h-1.5 rounded-full shrink-0',
-                        row.entry.busy ? 'bg-emerald-500' : 'bg-muted-foreground/40',
-                      )}
-                    />
-                    <span className="text-xs text-foreground truncate">@{row.entry.handle}</span>
-                    {/* 🔴 2026-10-25：relay 投递失败的"需用户处理"徽标——
-                        远端行的键 = `${connectionId}::${profile}`，与
-                        services/bot-relay.ts 的写入口同源。 */}
-                    <BotAttentionBadge rowKey={attentionKey(row.connectionId, row.entry.profile)} />
-                  </span>
-                  <span className="text-[10px] text-muted-foreground truncate">
-                    {opening ? '连接中…' : row.connectionLabel}
-                  </span>
-                </button>
+                  onOpen={() => void handleOpenRemote(row)}
+                />
               );
             })}
           </div>

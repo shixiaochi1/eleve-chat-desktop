@@ -27,7 +27,8 @@ import { linkifyUrls, rewriteTypedUrl, formatRefValue } from '@/lib/url-refs';
 import { loadMentionRoster, type MentionRow } from '@/lib/bot-mentions';
 
 interface InputAreaProps {
-  onSend?: (text: string) => void;
+  /** 返回 false = 消息未被后端消费，输入框恢复草稿；undefined/true = 已接收 */
+  onSend?: (text: string) => void | boolean | Promise<void | boolean>;
   onCommand?: (cmdName: string, args: string) => void;
   onAbort?: () => void;
   isStreaming?: boolean;
@@ -232,11 +233,10 @@ function InputArea({
     el.focus();
   }, []);
 
-  const handleSend = useCallback(() => {
+  const handleSend = useCallback(async () => {
     const text = inputRef.current?.value || '';
     // 🔴 2026-08-20：纯图片（无文字）也可发送——有附件即放行（对齐 Hermes 图片独立提交）
     if (!text.trim() && !hasAttachments) return;
-    onSend?.(text);
     if (inputRef.current) {
       inputRef.current.value = '';
       inputRef.current.style.height = 'auto';
@@ -245,7 +245,24 @@ function InputArea({
     setShowBotPopup(false);
     setBotItems([]);
     slash.close();
-  }, [onSend, slash, hasAttachments]);
+
+    let accepted: void | boolean = true;
+    try {
+      accepted = await onSend?.(text);
+    } catch {
+      accepted = false;
+    }
+    // 建会话/上传/提交失败时后端没有消费消息：把正文退回，避免静默丢失。
+    if (accepted === false) {
+      const el = inputRef.current;
+      if (el && !el.value.trim()) {
+        el.value = text;
+        syncHeight();
+        setHasText(Boolean(text.trim()));
+        el.focus();
+      }
+    }
+  }, [onSend, slash, hasAttachments, syncHeight]);
 
   const handleCommandExec = useCallback((cmdName: string, args = '') => {
     if (inputRef.current) {

@@ -60,7 +60,7 @@ function PreviewTabBar() {
   if (tabs.length === 0) return null;
 
   return (
-    <div className="flex items-center border-b border-[var(--ui-stroke-tertiary)] bg-[var(--ui-bg-quaternary)] overflow-x-auto shrink-0">
+    <div role="tablist" aria-label="预览标签页" className="flex items-center border-b border-[var(--ui-stroke-tertiary)] bg-[var(--ui-bg-quaternary)] overflow-x-auto shrink-0">
       {tabs.map((tab, index) => {
         const active = tab.id === activeId;
         const hasOthers = tabs.length > 1;
@@ -70,6 +70,9 @@ function PreviewTabBar() {
           <ContextMenu key={tab.id}>
             <ContextMenuTrigger asChild>
               <div
+                role="tab"
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
                 className={cn(
                   'group/tab flex items-center gap-1.5 pl-2 pr-1 py-1 text-xs cursor-pointer select-none border-r border-[var(--ui-stroke-tertiary)]',
                   active
@@ -77,6 +80,16 @@ function PreviewTabBar() {
                     : 'text-muted-foreground hover:text-foreground hover:bg-accent/30'
                 )}
                 onClick={() => selectTab(tab.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    selectTab(tab.id);
+                  } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    const next = tabs[index + (e.key === 'ArrowRight' ? 1 : -1)];
+                    if (next) selectTab(next.id);
+                  }
+                }}
                 title={tab.target.url}
               >
                 {tab.target.kind === 'url' ? (
@@ -88,12 +101,13 @@ function PreviewTabBar() {
                 {/* 文件预览未保存编辑的「已修改」圆点（对齐 Hermes dirty dot） */}
                 {tab.target.kind === 'file' && <DirtyDot url={tab.target.url} />}
                 <button
-                  className="p-0.5 rounded text-muted-foreground/50 opacity-0 group-hover/tab:opacity-100 hover:text-foreground hover:bg-accent/50 transition-opacity shrink-0"
+                  className="p-0.5 rounded text-muted-foreground/50 opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 focus-visible:opacity-100 hover:text-foreground hover:bg-accent/50 transition-opacity shrink-0"
                   onClick={(e) => {
                     e.stopPropagation();
                     closeTab(tab.id);
                   }}
                   title="关闭"
+                  aria-label={`关闭 ${tab.label}`}
                 >
                   <X size={11} />
                 </button>
@@ -122,6 +136,7 @@ function PreviewTabBar() {
         className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-accent/30 hover:text-foreground"
         onClick={() => newBrowserTab()}
         title="新建浏览器标签页"
+        aria-label="新建浏览器标签页"
       >
         <Plus size={13} />
       </button>

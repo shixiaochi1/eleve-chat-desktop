@@ -9,6 +9,7 @@ import { SectionCard, SettingRow, SettingField, SettingsSaveBar } from './Settin
 import { selectCls } from '@/lib/ui-styles';
 import { TERMINAL_FONT_SUGGESTIONS, normalizeTerminalFontFamily, setTerminalFontFamily } from '../../lib/terminal-font';
 import { setSettingsDirty } from '../../store/settings-dirty';
+import SettingsLoadFailure from './SettingsLoadFailure';
 
 
 /**
@@ -35,6 +36,7 @@ export default function WorkspaceSettings({ onSaved }: { onSaved?: () => void })
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     loadConfig();
@@ -46,6 +48,7 @@ export default function WorkspaceSettings({ onSaved }: { onSaved?: () => void })
       const bc = await call('get_config', {});
       const terminal = bc.terminal || {};
       const code_execution = bc.code_execution || {};
+      setLoadFailed(false);
       setConfig({
         code_exec_mode: code_execution.mode || 'project',
         persistent_shell: terminal.persistent_shell ?? true,
@@ -55,6 +58,7 @@ export default function WorkspaceSettings({ onSaved }: { onSaved?: () => void })
       });
       setLoaded(true);
     } catch {
+      setLoadFailed(true);
       setLoaded(true);
     }
     setLoading(false);
@@ -66,6 +70,10 @@ export default function WorkspaceSettings({ onSaved }: { onSaved?: () => void })
   };
 
   const handleSave = async () => {
+    if (loadFailed) {
+      notifyError(new Error('未能读取现有工作区配置'), '保存失败');
+      return;
+    }
     setSaving(true);
     try {
       await call('update_config', {
@@ -96,6 +104,7 @@ export default function WorkspaceSettings({ onSaved }: { onSaved?: () => void })
 
   return (
     <div className="max-w-2xl">
+      {loadFailed && <SettingsLoadFailure onRetry={() => void loadConfig()} />}
       {/* 代码执行与终端 */}
       <SectionCard icon={Terminal} title="代码执行与终端" desc="执行环境隔离与终端行为">
         <SettingField label="代码执行模式" desc="控制代码执行的环境隔离策略。">
@@ -141,7 +150,7 @@ export default function WorkspaceSettings({ onSaved }: { onSaved?: () => void })
 
       {/* 保存按钮 */}
       <SettingsSaveBar>
-        <Button variant="default" size="sm" disabled={saving} onClick={handleSave}>
+        <Button variant="default" size="sm" disabled={saving || loadFailed} onClick={handleSave}>
           {saving ? '保存中…' : '保存配置'}
         </Button>
       </SettingsSaveBar>

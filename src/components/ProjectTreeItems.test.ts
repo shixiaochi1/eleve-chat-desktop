@@ -7,7 +7,7 @@
  *   - 但它在 HOME 里恒排第一，并用对话气泡图标区分
  */
 import { describe, it, expect } from 'vitest';
-import { isBotChatPreview, isCanonicalBotChatTitle, needsVirtualBotChat, orderHomePreviews } from './ProjectTreeItems';
+import { isBotChatPreview, isCanonicalBotChatTitle, needsVirtualBotChat, orderHomePreviews, shouldMarkCanonicalBotChatRead } from './ProjectTreeItems';
 import type { SessionPreview } from './ProjectTreeItems';
 
 function preview(id: string, title: string, lastActive = 0): SessionPreview {
@@ -37,6 +37,31 @@ describe('HOME 桶里的 Bot Chat', () => {
     expect(isCanonicalBotChatTitle('Bot Chat #')).toBe(false);
     expect(isCanonicalBotChatTitle('Bot Chat #2 副本')).toBe(false);
     expect(isCanonicalBotChatTitle('')).toBe(false);
+  });
+
+  it('已读只跟随 roster 的当前 canonical，压缩 #N 与两个入口一致', () => {
+    const compressed = preview('agent:default:bot:compressed', 'Bot Chat #2');
+    expect(shouldMarkCanonicalBotChatRead({
+      sessionId: compressed.id,
+      title: compressed.title,
+      canonicalSessionId: compressed.id,
+    })).toBe(true);
+    // 钻取入口即使没有传标题，也必须得到同样结果
+    expect(shouldMarkCanonicalBotChatRead({
+      sessionId: compressed.id,
+      canonicalSessionId: compressed.id,
+    })).toBe(true);
+    // 退役/旧会话不能清掉新 canonical 的未读
+    expect(shouldMarkCanonicalBotChatRead({
+      sessionId: compressed.id,
+      title: compressed.title,
+      canonicalSessionId: botChat.id,
+    })).toBe(false);
+    // roster 未到时采取保守回退，不凭 #N 标题猜测身份
+    expect(shouldMarkCanonicalBotChatRead({
+      sessionId: compressed.id,
+      title: compressed.title,
+    })).toBe(false);
   });
 
   it('HOME 里置顶，且不打乱其余会话顺序（不动入参）', () => {

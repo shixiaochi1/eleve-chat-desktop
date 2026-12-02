@@ -35,10 +35,14 @@ export default function SettingsNav({ activeSection, onSectionChange }: { active
       <div className="flex items-center gap-2 px-3 pb-4 text-base font-semibold text-[var(--theme-foreground)]">
         设置
         {dirty && (
-          <span
-            className="size-1.5 shrink-0 rounded-full bg-warning"
-            title="当前页有未保存的修改"
-          />
+          <>
+            <span
+              className="size-1.5 shrink-0 rounded-full bg-warning"
+              title="当前页有未保存的修改"
+              aria-hidden="true"
+            />
+            <span className="sr-only">当前页有未保存的修改</span>
+          </>
         )}
       </div>
 
@@ -57,6 +61,7 @@ export default function SettingsNav({ activeSection, onSectionChange }: { active
               )}
               onClick={() => onSectionChange(item.id)}
               type="button"
+              aria-current={isActive ? 'page' : undefined}
             >
               <Icon size={16} strokeWidth={1.5} className="shrink-0" />
               <span className="truncate">{item.label}</span>

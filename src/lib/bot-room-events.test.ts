@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { BotRoomEvent } from '../utils/api';
 import {
   RETAINED_EVENTS,
+  loadMissingPendingInteractionEvents,
   mergeRoomEvents,
   oldestInflightStartIndex,
   oldestPendingInteractionIndex,
@@ -162,5 +163,51 @@ describe('retainLoadedEvents — 有界本地记录', () => {
     expect(RETAINED_EVENTS).toBe(400);
     const long = Array.from({ length: 401 }, (_, i) => ev(i + 1));
     expect(retainLoadedEvents(long).dropped).toBe(1);
+  });
+});
+
+describe('loadMissingPendingInteractionEvents — 权威未决卡恢复', () => {
+  it('tail 已包含全部请求时不发额外分页', async () => {
+    const initial = [ev(300), requested(301, 'current')];
+    const recovered = await loadMissingPendingInteractionEvents({
+      requestIds: ['current'],
+      initialEvents: initial,
+      fetchPage: async () => { throw new Error('must not fetch'); },
+    });
+    expect(recovered.map((event) => event.seq)).toEqual([301]);
+  });
+
+  it('只向前找回权威未决请求，不把中间历史全部装入', async () => {
+    const calls: number[] = [];
+    const recovered = await loadMissingPendingInteractionEvents({
+      requestIds: ['old-pending'],
+      initialEvents: [ev(300), ev(301)],
+      fetchPage: async (beforeSeq) => {
+        calls.push(beforeSeq);
+        return {
+          events: [ev(140), requested(150, 'old-pending'), ev(160)],
+          has_more: false,
+        };
+      },
+    });
+    expect(calls).toEqual([300]);
+    expect(recovered.map((event) => [event.seq, event.kind])).toEqual([
+      [150, 'interaction.request'],
+    ]);
+  });
+
+  it('空首屏也能从最新页开始恢复，并受页数上限保护', async () => {
+    let pages = 0;
+    const recovered = await loadMissingPendingInteractionEvents({
+      requestIds: ['missing'],
+      initialEvents: [],
+      maxPages: 1,
+      fetchPage: async () => {
+        pages += 1;
+        return { events: [ev(100)], has_more: true };
+      },
+    });
+    expect(pages).toBe(1);
+    expect(recovered).toEqual([]);
   });
 });

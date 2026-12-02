@@ -1003,6 +1003,9 @@ export function useMessageStream({
           sess.saveCache((cache) => ({ ...cache, [currentSessionId]: getMessages() }));
         }
         setTimeout(() => {
+          // 用户在首轮结束前已切到别的会话：不要把主指针拽回旧的新会话。
+          const liveSessionId = currentSessionIdRef.current;
+          if (liveSessionId && liveSessionId !== currentSessionId && liveSessionId !== newSessionId) return;
           sess.setSessionId(newSessionId);
           persistSessionPointer(newSessionId);
           // 🔴 #7：refresh 走 debounce（新 session 切换后 300ms 内合并）

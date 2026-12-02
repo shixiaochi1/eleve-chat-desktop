@@ -6,7 +6,7 @@
  *   样式对齐看板批量确认弹窗（fixed overlay + 卡片）；message 支持多行
  *   （whitespace-pre-line）；确认按钮 danger（删除类）/ warning（恢复类）。
  */
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { cn } from '../../lib/utils';
 
@@ -35,6 +35,24 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement as HTMLElement | null;
+    cancelRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault();
+        onCancel();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      previous?.focus();
+    };
+  }, [open, busy, onCancel]);
+
   if (!open) return null;
   // createPortal 到 body：fixed 定位在 transform/filter 祖先下会失效，
   // 面板容器（SidePanel 等）可能有动画容器，portal 保证浮层始终相对视口
@@ -45,6 +63,9 @@ export function ConfirmDialog({
       style={{ animation: 'fadeIn 150ms ease-out' }}
     >
       <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={title}
         className="flex flex-col gap-4 p-5 rounded-lg border border-[var(--ui-stroke-tertiary)] bg-[var(--ui-bg-card)] shadow-2xl backdrop-blur-sm min-w-[320px] max-w-[440px]"
         onClick={e => e.stopPropagation()}
         style={{ animation: 'scaleIn 150ms ease-out' }}
@@ -53,10 +74,13 @@ export function ConfirmDialog({
         <div className="text-[0.8rem] text-[var(--ui-text-tertiary)] leading-relaxed whitespace-pre-line">{message}</div>
         <div className="flex gap-2 justify-end">
           <button
+            ref={cancelRef}
+            type="button"
             onClick={onCancel} disabled={busy}
             className="text-[0.8rem] px-3 py-1.5 rounded-md border border-[var(--ui-stroke-tertiary)] text-[var(--ui-text-tertiary)] hover:bg-[color-mix(in_srgb,var(--ui-text-primary)_8%,transparent)] transition-colors disabled:opacity-50"
           >{cancelLabel}</button>
           <button
+            type="button"
             onClick={onConfirm} disabled={busy}
             className={cn('text-[0.8rem] px-3 py-1.5 rounded-md border transition-colors disabled:opacity-50',
               tone === 'danger'

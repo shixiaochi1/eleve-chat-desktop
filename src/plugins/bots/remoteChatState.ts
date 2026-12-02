@@ -57,6 +57,14 @@ export function appendRemoteChatMessage(owner: string, msg: RemoteChatMessage): 
   write(owner, (cur) => ({ ...cur, messages: [...cur.messages, msg] }));
 }
 
+/** 提交失败时回滚指定的 optimistic 消息；owner 守卫防止误删新会话内容。 */
+export function removeRemoteChatMessage(owner: string, messageId: string): void {
+  write(owner, (cur) => ({
+    ...cur,
+    messages: cur.messages.filter((m) => m.id !== messageId),
+  }));
+}
+
 export function setRemoteChatError(owner: string, error: string | null): void {
   write(owner, (cur) => ({ ...cur, error }));
 }

@@ -31,6 +31,8 @@ import { pickDirectory } from '../utils/directory-picker';
 import { notifySuccess, notifyError, notifyInfo } from '../utils/notifications';
 import { openLocalBotChat } from '../lib/bot-open';
 import { markBotRead } from '../hooks/useBotUnread';
+import { getUnionRoster } from '../plugins/bots/state';
+import { LOCAL_CONNECTION_ID } from '../services/bot-relay';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from './ui/dialog';
@@ -40,6 +42,7 @@ import {
   RepoNodeItem,
   ProjectItem,
   isBotChatPreview,
+  shouldMarkCanonicalBotChatRead,
   type SessionPreview,
   type LaneGroup,
   type ProjectNode,
@@ -359,12 +362,19 @@ export default function ProjectTreePanel({ sessionId, sessionListVersion, onSwit
     // 🔴 2026-10-23：已有 sid（当前 canonical / 压缩后的 #N）→ 直接打开，不再 ensure。
     // ensure 会解析到**当前** canonical——点旧行会错误跳到新会话（"新话题"轮转后尤其明显）。
     if (sid) {
-      // 🔴 2026-10-24（前端对齐 Hermes canonical-chat 的 lineage 语义）：
-      // 只有**当前 canonical**（标题精确 "Bot Chat"）才推进已读水位线。
-      // `Bot Chat #N` 是轮转后的历史会话——它不再接收新 DM，本身没有未读；
-      // 若仍调 markBotChatRead(profile)，会把**新 canonical** 的 last_read_at
-      // 一并推进（用户只是翻旧记录，却把当前私聊的红点清掉）。
-      if (currentProfile && (title === undefined || title === 'Bot Chat')) {
+      // 已读归属必须看 roster 的 canonical_session_id，而不是标题：
+      // 压缩后的 `Bot Chat #N` 仍是当前 canonical；「新话题」退役行则不能
+      // 清掉新 canonical 的未读。roster 未到时 helper 只保守接受精确标题。
+      const canonicalSessionId = currentProfile
+        ? getUnionRoster().find(
+            (r) => r.connectionId === LOCAL_CONNECTION_ID && r.entry.profile === currentProfile,
+          )?.entry.canonical_session_id
+        : null;
+      if (currentProfile && shouldMarkCanonicalBotChatRead({
+        sessionId: sid,
+        title,
+        canonicalSessionId,
+      })) {
         markBotRead(currentProfile, sid); // 本地乐观 + 后端水位线
       }
       onOpenBotChat(sid);
@@ -381,8 +391,9 @@ export default function ProjectTreePanel({ sessionId, sessionListVersion, onSwit
   }, [onOpenBotChat, onSwitchSession, currentProfile]);
 
   // 🔴 2026-10-23（用户反馈：私聊上下文涨得快、N 件事挤一个上下文）：
-  // 「新话题」= 后端把当前 canonical 轮转为 `Bot Chat #N`（保留可回看），新建空
-  // canonical；创建后走 `onOpenBotChat` 登记 bot 域并切换（不能直接 switchSession，
+  // 「新话题」= 后端把当前 canonical 轮转为 `Bot Chat 话题 #N`（保留可回看），新建空
+  // canonical；压缩产生的 `Bot Chat #N` 则仍是当前 canonical。创建后走
+  // `onOpenBotChat` 登记 bot 域并切换（不能直接 switchSession，
   // 否则绕过 bot 域归属）。旧会话不再接收 DM，新消息全部落到新会话。
   const handleNewBotChatTopic = useCallback(() => {
     if (!currentProfile || !onOpenBotChat) return;

@@ -630,7 +630,7 @@ export default function PreviewWebPane({ tab, active, sessionId, cwd }: PreviewW
   return (
     <div className="flex flex-col flex-1 min-h-0 bg-[var(--ui-bg-editor)]">
       {/* ── URL 输入栏（back/forward 历史导航，对齐 Hermes browser-bar 四控件）── */}
-      <div className="flex items-center gap-1.5 px-2 py-1.5 border-b border-[var(--ui-stroke-secondary)] bg-[var(--ui-bg-quaternary)]">
+      <div className="flex flex-wrap items-center gap-1.5 px-2 py-1.5 border-b border-[var(--ui-stroke-secondary)] bg-[var(--ui-bg-quaternary)]">
         <button
           onClick={goHistoryBack}
           disabled={!histMeta.back}
@@ -660,7 +660,7 @@ export default function PreviewWebPane({ tab, active, sessionId, cwd }: PreviewW
         <Globe size={14} className="text-[var(--ui-text-tertiary)] shrink-0" />
         {/* 🔴 2026-08-29 对齐 Hermes preview-browser-bar：地址输入（draft 模式 +
             Escape 取消 + Enter 提交 normalize + 内联复制按钮） */}
-        <div className="relative flex-1 min-w-0">
+        <div className="relative min-w-40 flex-1">
           <input
             type="text"
             value={shown}

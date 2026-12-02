@@ -123,3 +123,37 @@ export function retainLoadedEvents(
   if (cut <= 0) return { events, dropped: 0 };
   return { events: events.slice(cut), dropped: cut };
 }
+
+/** 按权威 pending request_id 向前找回未进入首屏 tail 的交互请求。
+ *  只返回所需请求事件，不把中间历史全部塞进有界视图。 */
+export async function loadMissingPendingInteractionEvents(input: {
+  requestIds: Iterable<string>;
+  initialEvents: BotRoomEvent[];
+  fetchPage: (beforeSeq: number) => Promise<{ events: BotRoomEvent[]; has_more: boolean }>;
+  maxPages?: number;
+}): Promise<BotRoomEvent[]> {
+  const wanted = new Set([...input.requestIds].filter(Boolean));
+  if (!wanted.size) return [];
+  const recovered = new Map<number, BotRoomEvent>();
+  const collect = (events: BotRoomEvent[]) => {
+    for (const event of events) {
+      if (event.kind !== 'interaction.request') continue;
+      const requestId = String(event.payload?.request_id ?? '');
+      if (wanted.has(requestId)) recovered.set(event.seq, event);
+    }
+  };
+  collect(input.initialEvents);
+  let beforeSeq = input.initialEvents.length
+    ? Math.min(...input.initialEvents.map((event) => event.seq))
+    : 0;
+  const maxPages = input.maxPages ?? 100;
+  for (let page = 0; page < maxPages && recovered.size < wanted.size; page++) {
+    const result = await input.fetchPage(beforeSeq);
+    collect(result.events);
+    if (!result.has_more || !result.events.length) break;
+    const oldest = Math.min(...result.events.map((event) => event.seq));
+    if (beforeSeq !== 0 && oldest >= beforeSeq) break;
+    beforeSeq = oldest;
+  }
+  return [...recovered.values()].sort((a, b) => a.seq - b.seq);
+}

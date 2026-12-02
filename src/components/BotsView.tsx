@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils';
 import { ArrowLeft, Bot, ChevronDown, ChevronRight, Copy, History, Loader, PauseCircle, Paperclip, Reply, Send, Settings2, Square, Trash2, UserPlus, UserMinus, Users, WifiOff, X } from 'lucide-react';
 import {
   approveBotRoomTask, changeBotRoomMembers, disbandBotRoom, fetchBotRoomEvents,
-  fetchBotRoomPendingTask, renameBotRoom, respondBotRoomInteraction, retryBotRoomTask,
+  fetchBotRoomPendingInteractionIds, fetchBotRoomPendingTask, renameBotRoom, respondBotRoomInteraction, retryBotRoomTask,
   setBotRoomImage,
   setBotRoomHoldDetection,
   compressBotRoomMember,
@@ -56,7 +56,7 @@ import {
 } from '../lib/bot-message-window';
 // 🔴 2026-09-15：事件集维护（合并去重/排序 + 有界保留）的唯一真值——见头注，
 // 对齐 Hermes 的"有界本地记录"哲学（`trimGroupChatLog`，`group-chat.ts:1259-1284`）
-import { RETAINED_EVENTS, mergeRoomEvents, retainLoadedEvents } from '../lib/bot-room-events';
+import { RETAINED_EVENTS, loadMissingPendingInteractionEvents, mergeRoomEvents, retainLoadedEvents } from '../lib/bot-room-events';
 // 🔴 round-97：图片工具上提到 lib（房间图/附件缩略图/头像共用一份 canvas 实现）
 import { makeImageThumb, readImageFile } from '../lib/image-file';
 import { getWsClient } from '../services/ws-client';
@@ -162,7 +162,13 @@ export default function BotsRoomMainView() {
     return () => setActiveRoomId(null);
   }, [remoteChat, selectedRoomId]);
   if (remoteChat) {
-    return <RemoteBotChatView chat={remoteChat} onBack={closeRemoteChat} />;
+    return (
+      <RemoteBotChatView
+        key={`${remoteChat.connId}:${remoteChat.sessionId}`}
+        chat={remoteChat}
+        onBack={closeRemoteChat}
+      />
+    );
   }
 
   // 🔴 round-75：加载态 = store 首拉未完成（roomsLoaded 响应式）。
@@ -262,6 +268,8 @@ function BotsRoomView({ room, roster, onBack }: {
   const [editImage, setEditImage] = useState<string | null>(room.image ?? null);
   const [editError, setEditError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const latestSeq = useRef(0);
   const bottomRef = useRef<HTMLDivElement>(null);
   /** 🔴 2026-09-15：滚动容器（粘底判定读它）+ 是否"粘在底部"（对齐 Hermes
@@ -445,8 +453,13 @@ function BotsRoomView({ room, roster, onBack }: {
 
   const refresh = useCallback(async () => {
     const PAGE = 200;
+    const initial = latestSeq.current === 0;
+    if (initial) {
+      setHistoryLoading(true);
+      setHistoryError(null);
+    }
     try {
-      if (latestSeq.current === 0) {
+      if (initial) {
         // 🔴 2026-09-08 round-76：首屏走 **tail**（后端倒序窗口）——一次 RPC
         // 拿到**最新**一页。聊天视图的语义是"看最新"，而 forward 接口只能从
         // 最旧往前搬：长房间要么逐页补齐（几十次串行请求），要么把游标推到
@@ -459,6 +472,22 @@ function BotsRoomView({ room, roster, onBack }: {
           // 🔴 2026-09-15：`oldestSeq` 由 `events[0].seq` 统一派生（见上方 effect），
           // 这里不再各自写一次（裁剪/合并路径也都要同步它，只有一个写者才不漂移）
           mergeEvents(page);
+        }
+        // tail 窗口不是完整的未决交互真值；用 driver_status.pending_actions
+        // 精确找回窗口外的 request，恢复房间卡和侧栏徽标。
+        try {
+          const pendingIds = await fetchBotRoomPendingInteractionIds(roomRef.current.room_id);
+          const recovered = await loadMissingPendingInteractionEvents({
+            requestIds: pendingIds,
+            initialEvents: page,
+            fetchPage: (beforeSeq) => fetchBotRoomEvents(roomRef.current.room_id, {
+              beforeSeq,
+              limit: PAGE,
+            }),
+          });
+          if (recovered.length) mergeEvents(recovered);
+        } catch {
+          // 老后端/状态读取失败不阻断已取得的房间历史；实时 request 仍会入流。
         }
         // tail 页本身即最新一页 → 游标直接对齐全局 latest，**无缺口**
         latestSeq.current = Math.max(latestSeq.current, latest_seq);
@@ -480,7 +509,13 @@ function BotsRoomView({ room, roster, onBack }: {
         // 的旧判据（兼容）。游标未前进 = 防死循环。
         if ((!has_more && fresh.length < PAGE) || maxSeq <= before) break;
       }
-    } catch { /* 静默（下一次推送/轮询兜底） */ }
+    } catch (e) {
+      if (initial) {
+        setHistoryError(`群聊消息加载失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    } finally {
+      if (initial) setHistoryLoading(false);
+    }
   }, [mergeEvents]);
 
   /** 向上翻历史：以"当前最早 seq"为 before_seq 再取一页更早的 */
@@ -1041,15 +1076,28 @@ function BotsRoomView({ room, roster, onBack }: {
     }
   };
 
+  const stopRetryRef = useRef<{ roomId: string; cancelId: string } | null>(null);
   const stopRoom = async () => {
+    // 停止失败/响应丢失时复用同一 cancel_id：后端事件 id 由它派生，
+    // 重试命中同一 fence，不会造第二个 stop 事件。
+    const retry = stopRetryRef.current?.roomId === room.room_id
+      ? stopRetryRef.current
+      : { roomId: room.room_id, cancelId: crypto.randomUUID() };
+    stopRetryRef.current = retry;
     setBusy(true);
     try {
-      await stopBotRoom(room.room_id);
+      await stopBotRoom(room.room_id, retry.cancelId);
+      // 先刷新再清除重试身份：refresh 失败时下一次点击仍复用同一 cancel_id，
+      // 不会因为 UI 未更新就造出第二个 stop 事件。
       await refresh();
+      stopRetryRef.current = null;
     } catch (e) {
       // 🔴 2026-10-23（第五轮 P1）：此前 stop 无 catch——点「停止」失败完全无声，
       // 用户以为停了、实际在飞轮还在跑（进而误以为解散也被卡住）。
+      // 响应丢失 ≠ fence 未提交：refresh 可能直接看到最新 stop/hold 投影。
+      // retry cancel_id 已保留，用户再点一次会命中同一事件，不会造第二个 stop。
       setError(String(e instanceof Error ? e.message : e));
+      await refresh().catch(() => {});
     } finally {
       setBusy(false);
     }
@@ -1303,7 +1351,20 @@ function BotsRoomView({ room, roster, onBack }: {
         {/* 🔴 2026-10-25：空态提示只在**真无任何事件**时显示（对齐 Hermes
             `group-chat-view.tsx:1474-1487` 的 `room.log.length === 0` 判据）——
             长会话顶部不再常驻一行噪音。 */}
-        {windowedEvents.length === 0 && (
+        {historyLoading && windowedEvents.length === 0 && (
+          <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground py-6">
+            <Loader size={13} className="animate-spin" /> 加载群聊消息…
+          </div>
+        )}
+        {historyError && (
+          <div className="flex flex-col items-center gap-1.5 rounded-md bg-destructive/10 px-3 py-2 text-center">
+            <span className="text-xs text-destructive break-words">{historyError}</span>
+            <button className="text-[11px] text-primary hover:underline" onClick={() => void refresh()}>
+              重试
+            </button>
+          </div>
+        )}
+        {!historyLoading && !historyError && windowedEvents.length === 0 && (
           <div className="flex items-center gap-2 text-[11px] text-muted-foreground py-1">
             <Bot size={12} />
             <span>群聊已创建 · @提及成员、或直接发言（默认全员回应）</span>
@@ -1748,7 +1809,15 @@ function BotsRoomView({ room, roster, onBack }: {
                             requestId,
                             choice: c as 'once' | 'deny' | 'session' | 'always',
                           })
-                            .then(() => settleInteraction(requestId))
+                            .then((resolved) => {
+                              if (resolved > 0) {
+                                settleInteraction(requestId);
+                                return;
+                              }
+                              // 0 = 本次没有裁决任何待审批，不能伪装成成功清卡。
+                              setError('审批已失效或已由其他入口处理，请刷新房间状态后重试');
+                              void refresh();
+                            })
                             .catch((e) => {
                               setError(`审批失败：${e instanceof Error ? e.message : String(e)}`);
                             });

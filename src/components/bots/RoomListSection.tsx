@@ -13,7 +13,7 @@
  * 语义依据（见审查报告追加 6）：群聊是**跨 Agent 共享房间**（无 owner 字段、
  * `bot.rooms.list` 不按 profile 过滤）⇒ 只能是独立分组，不能挂到某个 Agent 之下。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, RotateCw, ChevronDown, ChevronRight } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -27,7 +27,6 @@ import {
   type BotRoom,
 } from '../../utils/api';
 import {
-  isRoomsLoaded,
   refreshRooms,
   useRoomsError,
   useRoomsNeedingYou,
@@ -80,18 +79,12 @@ export default function RoomListSection({
   // 必须强制对齐一次**（此前 `isRoomsLoaded()` 直接 return → 长期陈旧）。
   const [wsState, setWsState] = useState(getWsClient().state);
   useEffect(() => getWsClient().onStateChange(setWsState), []);
-  const prevWsRef = useRef(wsState);
   useEffect(() => {
-    if (wsState !== 'connected') {
-      prevWsRef.current = wsState;
-      return;
-    }
-    const reconnected = prevWsRef.current !== 'connected';
-    prevWsRef.current = wsState;
-    // 首挂载（previous 也是 connected）只在尚未加载时拉；重连无条件拉
-    if (reconnected || !isRoomsLoaded()) {
-      void refreshRooms().catch(() => undefined);
-    }
+    if (wsState !== 'connected') return;
+    // 每次挂载且已连接都对齐一次：侧栏可能在断线/重连期间处于卸载态，
+    // 仅依赖本组件目睹 connected→disconnected→connected 会永久漏掉补偿。
+    // refreshRooms 自身合并 in-flight，首拉与重连不会叠加请求。
+    void refreshRooms().catch(() => undefined);
   }, [wsState]);
 
   // ── 副本接管区（本机持有的他机房间副本；权威失联时可接管） ──

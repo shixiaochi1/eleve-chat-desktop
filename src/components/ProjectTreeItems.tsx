@@ -152,6 +152,17 @@ export function isCanonicalBotChatTitle(title: string): boolean {
   return n.length > 0 && /^\d+$/.test(n);
 }
 
+/** 只有 roster 指向的当前 canonical 才能推进私聊已读水位。
+ *  roster 尚未加载时才回退到精确标题；`Bot Chat #N` 不在该保守回退内。 */
+export function shouldMarkCanonicalBotChatRead(input: {
+  sessionId: string;
+  title?: string;
+  canonicalSessionId?: string | null;
+}): boolean {
+  if (input.canonicalSessionId) return input.sessionId === input.canonicalSessionId;
+  return input.title === 'Bot Chat';
+}
+
 /**
  * HOME 是否需要「私聊占位行」。
  *
@@ -277,8 +288,8 @@ function BotChatStatusDot({ sessionId, dotClassName }: { sessionId: string; dotC
 function BotChatPreviewLine({ sessionId, virtual, historical }: { sessionId: string; virtual?: boolean; historical?: boolean }) {
   const last = useBotLastMessage(sessionId);
   const preview = virtual ? '' : formatBotPreview(last?.text);
-  // 🔴 2026-10-25：轮转后的 `Bot Chat #N` 是**历史话题**（roster 的 last_message
-  // 只挂在当前 canonical 上），不能显示成"还没有消息"——那会让用户以为记录丢了。
+  // 「新话题」退役的 `Bot Chat 话题 #N` 没有 roster 水位线，显示历史提示；
+  // 压缩后的 `Bot Chat #N` 仍是当前 canonical，继续显示末条消息预览。
   const text = preview || (virtual ? '点击开始对话' : historical ? '历史话题' : '还没有消息');
   return (
     <span
@@ -315,9 +326,9 @@ const SessionItem = memo(function SessionItem({ s, isActive, onClick, actions, r
   // 与 `services/bot-relay.ts` 用 `LOCAL_CONNECTION_ID` 写入的形态一致。
   const botProfile = botChat ? profileFromSessionId(s.id) : null;
   const attentionRowKey = botProfile ? attentionKey('local', botProfile) : null;
-  // 轮转后的历史话题（`Bot Chat #N`）：预览表没有它的水位线（键=当前 canonical）。
-  const historicalBotChat =
-    !!botChat && title !== 'Bot Chat' && isCanonicalBotChatTitle(title);
+  // `Bot Chat #N` 是压缩后的当前 canonical，不是历史话题；只有显式
+  // 「新话题」轮转产生的 `Bot Chat 话题 #N` 才是退役历史。
+  const historicalBotChat = !!botChat && title.startsWith('Bot Chat 话题 #');
 
   // 对齐 Hermes session-actions-menu：身份（重命名·置顶·归档）/ 会话操作
   // （撤销·压缩·分支·用量）/ 分享（导出·复制ID）/ 危险（删除）

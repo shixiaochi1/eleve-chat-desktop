@@ -8,6 +8,7 @@ import { ClipboardCheck, ShieldCheck, Globe, History } from 'lucide-react';
 import { SectionCard, SettingRow, SettingField, SettingsSaveBar } from './SettingBlocks';
 import { selectCls } from '@/lib/ui-styles';
 import { setSettingsDirty } from '../../store/settings-dirty';
+import SettingsLoadFailure from './SettingsLoadFailure';
 
 /**
  * SafetySettings — 安全设置
@@ -32,6 +33,7 @@ export default function SafetySettings({ onSaved }: { onSaved?: () => void }) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     loadConfig();
@@ -46,6 +48,7 @@ export default function SafetySettings({ onSaved }: { onSaved?: () => void }) {
       const browser = bc.browser || {};
       const checkpoints = bc.agent?.checkpoints || {};
 
+      setLoadFailed(false);
       setConfig({
         approvals_mode: approvals.mode || 'manual',
         // 🔴 fallback 对齐 eleve-config default_approvals_timeout()=300（旧 60 与后端不符）
@@ -63,6 +66,7 @@ export default function SafetySettings({ onSaved }: { onSaved?: () => void }) {
       });
       setLoaded(true);
     } catch {
+      setLoadFailed(true);
       setLoaded(true);
     }
     setLoading(false);
@@ -74,6 +78,10 @@ export default function SafetySettings({ onSaved }: { onSaved?: () => void }) {
   };
 
   const handleSave = async () => {
+    if (loadFailed) {
+      notifyError(new Error('未能读取现有安全配置'), '保存失败');
+      return;
+    }
     setSaving(true);
     try {
       await call('update_config', {
@@ -119,6 +127,7 @@ export default function SafetySettings({ onSaved }: { onSaved?: () => void }) {
 
   return (
     <div className="max-w-2xl">
+      {loadFailed && <SettingsLoadFailure onRetry={() => void loadConfig()} />}
       {/* ══════════ 审批设置 ══════════ */}
       <SectionCard icon={ClipboardCheck} title="审批设置" desc="工具调用是否需要用户确认">
         <SettingField label="审批模式" desc="控制工具调用是否需要用户审批。smart 模式下低风险操作自动放行。">
@@ -215,7 +224,7 @@ export default function SafetySettings({ onSaved }: { onSaved?: () => void }) {
 
       {/* 保存按钮 */}
       <SettingsSaveBar>
-        <Button variant="default" size="sm" disabled={saving} onClick={handleSave}>
+        <Button variant="default" size="sm" disabled={saving || loadFailed} onClick={handleSave}>
           {saving ? '保存中…' : '保存配置'}
         </Button>
       </SettingsSaveBar>

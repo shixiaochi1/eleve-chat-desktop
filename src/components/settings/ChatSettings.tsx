@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils';
 import { selectCls } from '@/lib/ui-styles';
 import { Switch } from '../ui/switch';
 import { SectionCard, SettingRow, SettingField } from './SettingBlocks';
+import SettingsLoadFailure from './SettingsLoadFailure';
 
 /**
  * ChatSettings — 聊天设置
@@ -65,6 +66,7 @@ export default function ChatSettings() {
   });
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     loadConfig();
@@ -77,6 +79,7 @@ export default function ChatSettings() {
       const display = bc.display || {};
       const agent = bc.agent || {};
 
+      setLoadFailed(false);
       setConfig({
         personality: display.personality || '',
         timezone: bc.timezone || '',
@@ -87,6 +90,7 @@ export default function ChatSettings() {
       setShowReasoning(display.show_reasoning ?? true);
       setLoaded(true);
     } catch {
+      setLoadFailed(true);
       setLoaded(true);
     }
     setLoading(false);
@@ -97,6 +101,10 @@ export default function ChatSettings() {
    * 本地 state 先行更新保证 UI 响应，随后静默提交后端；失败才报错。
    */
   const update = (field: string, value: unknown) => {
+    if (loadFailed) {
+      notifyError(new Error('未能读取现有对话配置'), '保存失败');
+      return;
+    }
     const next = { ...config, [field]: value } as typeof config;
     setConfig(next);
 
@@ -130,6 +138,7 @@ export default function ChatSettings() {
 
   return (
     <div className="max-w-2xl">
+      {loadFailed && <SettingsLoadFailure onRetry={() => void loadConfig()} />}
       {/* 对话行为 */}
       <SectionCard icon={User} title="对话行为" desc="控制 Agent 的对话风格与时间感知">
         <SettingField label="对话人格" desc="选择 Agent 的对话风格和人格特征。更改后新对话生效。">

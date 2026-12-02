@@ -14,6 +14,22 @@
  * - 失败反馈通道（①onError 回调；②toast——见各调用方 catch）
  */
 
+import { RpcError } from '../services/ws-client';
+
+/** 提交失败的边界：预连接失败确定未发送；JSON-RPC 错误响应是明确拒绝；
+ *  已提交后的超时/断连则是 unknown，调用方不得诱导盲目重发。 */
+export class PromptSubmitError extends Error {
+  readonly phase: 'connect' | 'submit';
+  readonly serverRejected: boolean;
+
+  constructor(message: string, phase: 'connect' | 'submit', serverRejected = false) {
+    super(message);
+    this.name = 'PromptSubmitError';
+    this.phase = phase;
+    this.serverRejected = serverRejected;
+  }
+}
+
 /** route_busy_submit outcome（对齐后端 spawn_ws_turn_with_drain 三模式） */
 export interface PromptSubmitOutcome {
   session_id?: string;
@@ -87,9 +103,14 @@ export async function submitPromptViaWs(
   params: PromptSubmitParams,
   cbs?: PromptSubmitCallbacks,
 ): Promise<PromptSubmitOutcome> {
-  const connected = await ws.ensureConnected(10000);
+  let connected: boolean;
+  try {
+    connected = await ws.ensureConnected(10000);
+  } catch (e) {
+    throw new PromptSubmitError(e instanceof Error ? e.message : String(e), 'connect');
+  }
   if (!connected) {
-    throw new Error('连接断开，正在重连，请稍后重试');
+    throw new PromptSubmitError('连接断开，正在重连，请稍后重试', 'connect');
   }
   const result = (await ws.sendRpc('prompt.submit', {
     text: params.text,
@@ -101,6 +122,13 @@ export async function submitPromptViaWs(
     ...(params.model ? { model: params.model, provider: params.provider || '' } : {}),
     ...(params.title ? { title: params.title } : {}),
     ...(params.queued ? { queued: true } : {}),
+  }).catch((e) => {
+    const serverRejected = e instanceof RpcError && e.code !== -1;
+    throw new PromptSubmitError(
+      e instanceof Error ? e.message : String(e),
+      'submit',
+      serverRejected,
+    );
   })) as PromptSubmitOutcome;
 
   const status = result?.status;

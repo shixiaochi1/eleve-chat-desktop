@@ -281,7 +281,8 @@ export default function SettingsPanel({ onBack, currentProfile }: SettingsPanelP
   const loadBackendConfig = async () => {
     try {
       const bc = await call('get_config', {}) as Record<string, any>;
-      if (!bc) return;
+      if (!bc) throw new Error('后端返回空配置');
+      configLoadFailedRef.current = false;
 
       // F5: 从 config.yaml 加载 auxiliary/fallback/delegation（权威源）
       // 后端 Config 结构是 snake_case，前端是 camelCase，需要映射
@@ -346,7 +347,10 @@ export default function SettingsPanel({ onBack, currentProfile }: SettingsPanelP
       if (bc.moa && typeof bc.moa === 'object') {
         setMoaConfig(bc.moa as Record<string, unknown>);
       }
-    } catch { /* ignore */ }
+    } catch (e) {
+      configLoadFailedRef.current = true;
+      notifyError(e, '读取后端配置失败');
+    }
   };
 
   // ====== 提供商锁定计时器 ======
@@ -685,9 +689,21 @@ export default function SettingsPanel({ onBack, currentProfile }: SettingsPanelP
   // ====== 保存 ======
   // 🔴 2026-08-10 模型面板全部即时保存（对齐 Hermes）：fallback/aux/delegation/moa
   // 每次变更即落盘，底部保存按钮删除。update_config 加性写单段，不整段替换。
+  const lastSectionSaveErrorAtRef = useRef(0);
+  const configLoadFailedRef = useRef(false);
   const saveSectionImmediately = useCallback((section: string, value: unknown) => {
+    if (configLoadFailedRef.current) {
+      notifyError(new Error('未能读取现有后端配置'), '保存已阻止');
+      return;
+    }
     void call('update_config', { config: { [section]: value } }).catch((e: unknown) => {
       console.warn(`[SettingsPanel] ${section} 即时保存失败:`, (e as Error).message);
+      // 连续输入会连续失败；2 秒内只提示一次，避免把用户淹没。
+      const now = Date.now();
+      if (now - lastSectionSaveErrorAtRef.current > 2000) {
+        lastSectionSaveErrorAtRef.current = now;
+        notifyError(e, `${section} 配置保存失败`);
+      }
     });
   }, []);
 
@@ -741,8 +757,17 @@ export default function SettingsPanel({ onBack, currentProfile }: SettingsPanelP
   // 🔴 2026-08-10：MoA 即时落盘（对齐 Hermes saveMoa）——update_config 加性写 moa 段，
   // 不整段替换（不碰 fallback/aux/delegation），失败不阻断 UI（下次操作重试/底部保存兜底）
   const saveMoaImmediately = useCallback((moa: Record<string, unknown>) => {
+    if (configLoadFailedRef.current) {
+      notifyError(new Error('未能读取现有后端配置'), '保存已阻止');
+      return;
+    }
     void call('update_config', { config: { moa } }).catch((e: unknown) => {
       console.warn('[SettingsPanel] MoA 即时保存失败:', (e as Error).message);
+      const now = Date.now();
+      if (now - lastSectionSaveErrorAtRef.current > 2000) {
+        lastSectionSaveErrorAtRef.current = now;
+        notifyError(e, 'MoA 配置保存失败');
+      }
     });
   }, []);
 
@@ -797,6 +822,7 @@ export default function SettingsPanel({ onBack, currentProfile }: SettingsPanelP
         .map(({ r, id }) => `${id}: ${(r as PromiseRejectedResult).reason?.message ?? '未知错误'}`)
         .join('；');
       notifyError(new Error(msgs), '保存失败（池写入）');
+      return;
     }
 
     // 保存成功后立即从权威源（全局池）刷新 hasKey 徽章。
@@ -822,16 +848,13 @@ export default function SettingsPanel({ onBack, currentProfile }: SettingsPanelP
     } catch { /* 刷新失败不影响保存结果 */ }
 
     try {
-      const d = await call('list_models', {});
-      if (d) {
-        notifySuccess('服务商配置已保存');
-        setTimeout(() => onBack?.(), 1500);
-      } else {
-        throw new Error('异常');
-      }
-    } catch {
-      notifySuccess('配置已保存');
+      // 刷新模型目录只是保存后的附加动作，失败不影响已落盘的配置。
+      await call('list_models', {});
+    } catch (e) {
+      console.warn('[SettingsPanel] 保存后刷新模型列表失败:', (e as Error).message);
     }
+    notifySuccess('服务商配置已保存');
+    setTimeout(() => onBack?.(), 1500);
   }, [providers, passwordHash, onBack]);
 
   // ====== 下拉筛选 ======

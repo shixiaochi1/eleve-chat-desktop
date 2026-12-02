@@ -280,13 +280,9 @@ export interface ToolsetModelsResponse {
 }
 
 /** 获取 toolset 后端模型目录（WS toolset.models；profile 由 sendRpc 自动盖章） */
-export async function getToolsetModels(toolset: string): Promise<ToolsetModelsResponse | null> {
-  try {
-    const res = await call('toolset_models', { toolset });
-    return res as ToolsetModelsResponse;
-  } catch {
-    return null;
-  }
+export async function getToolsetModels(toolset: string): Promise<ToolsetModelsResponse> {
+  const res = await call('toolset_models', { toolset });
+  return res as ToolsetModelsResponse;
 }
 
 /** 选择并持久化 toolset 模型（WS toolset.model.select；profile 由 sendRpc 自动盖章） */
@@ -327,13 +323,9 @@ export interface ProvidersDirectoryResponse {
 }
 
 /** 服务商聚合目录（WS providers.directory；三源按域：chat=LLM 池 / image+video=媒体 registry） */
-export async function getProvidersDirectory(): Promise<ProvidersDirectoryResponse | null> {
-  try {
-    const res = await call('providers.directory', {});
-    return res as ProvidersDirectoryResponse;
-  } catch {
-    return null;
-  }
+export async function getProvidersDirectory(): Promise<ProvidersDirectoryResponse> {
+  const res = await call('providers.directory', {});
+  return res as ProvidersDirectoryResponse;
 }
 
 /** 媒体 provider 选择（WS media.provider.select；分域写 config image_gen.provider / video_gen.provider） */
@@ -351,13 +343,9 @@ export async function selectMediaProvider(
 // 键示例：image_gen.mxapi.model / image_gen.mxapi.channel / image_gen.mxapi.base_url
 // =============================================================================
 
-/** 读取媒体 provider 子配置（如 image_gen.mxapi.model；返回 JSON 值或 null） */
+/** 读取媒体 provider 子配置（如 image_gen.mxapi.model；键不存在返回 null） */
 export async function getMediaConfigValue(key: string): Promise<unknown> {
-  try {
-    return await call('config.get', { key });
-  } catch {
-    return null;
-  }
+  return await call('config.get', { key });
 }
 
 /** 写入媒体 provider 子配置（单键原子更新：内存 + 磁盘 + notify） */
@@ -389,12 +377,8 @@ export interface MediaCredentialStatus {
 
 /** 读取媒体凭据配置状态（只回 masked） */
 export async function getMediaCredentials(): Promise<MediaCredentialStatus[]> {
-  try {
-    const d = await httpJson('/v1/media/credentials');
-    return (d.platforms || []) as MediaCredentialStatus[];
-  } catch {
-    return [];
-  }
+  const d = await httpJson('/v1/media/credentials');
+  return (d.platforms || []) as MediaCredentialStatus[];
 }
 
 /** 保存媒体凭据（写 profile .env + CredentialScope，回 masked） */

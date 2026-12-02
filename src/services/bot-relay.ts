@@ -56,6 +56,93 @@ const RELAY_DRAIN_INTERVAL_MS = 30_000;
  *  `assert_eq!(TURN_ATTEMPT_TIMEOUT_SECONDS, 600)` 同一手法。 */
 export const RELAY_DELIVER_TIMEOUT_MS = (120 + 600 * 2 + 180) * 1000;
 
+/** canonical `bot_relay.deliver` 结果（Hermes Desktop 同形状）。
+ *
+ * 新目标网关可能返回 `queued` / `claimed` 而不立即给终态；Desktop 必须保留
+ * 信封并在后续 drain 里用同一 `id` 重拨，直到读到持久 terminal。旧 ELEVE
+ * 网关仍返回 `{reply}`（无 status），必须继续按 settled 兼容。 */
+export interface RelayDeliverResult {
+  status?: string;
+  delivery_id?: string;
+  admission_id?: string | null;
+  retry_admission_id?: string | null;
+  refused?: boolean | null;
+  reply?: string;
+  error?: string;
+  reason?: string;
+}
+
+export type RelaySettleAction =
+  | { kind: 'post'; status: 'settled' | 'failed'; reply: string; error: string; reason: string }
+  | { kind: 'retain'; status?: 'ambiguous' | 'queued' | 'claimed' | 'canonical' }
+  | { kind: 'retain_unidentified'; status?: string };
+
+/**
+ * 归一 canonical/legacy deliver 结果。
+ *
+ * - canonical terminal 必须有本信封的 `delivery_id` + `admission_id`；
+ *   `refused=true` 的 failed 是唯一允许没有 admission 的终态；
+ * - `queued` / `claimed` / `ambiguous` 只保留，不写发送方回执；
+ * - legacy `{reply}` 缺 identity，但仍按 settled 兼容，避免旧网关降级。
+ */
+export function settleRelayDeliveryResult(
+  res: RelayDeliverResult | null | undefined,
+  envelopeId: string,
+): RelaySettleAction {
+  if (!res) return { kind: 'retain_unidentified' };
+
+  const status = typeof res.status === 'string' ? res.status : (res.reply !== undefined ? 'settled' : '');
+  const deliveryId = String(res.delivery_id || '');
+  const admissionId = String(res.admission_id || '');
+  const refused = res.refused === true;
+  const identityOk =
+    (!deliveryId && status === 'settled' && res.reply !== undefined) ||
+    (deliveryId === envelopeId && (Boolean(admissionId) || refused));
+  if (!identityOk) return { kind: 'retain_unidentified', status: status || undefined };
+
+  if (status === 'settled') {
+    return {
+      kind: 'post',
+      status: 'settled',
+      reply: String(res.reply || ''),
+      error: String(res.error || ''),
+      reason: String(res.reason || ''),
+    };
+  }
+  if (status === 'failed') {
+    return {
+      kind: 'post',
+      status: 'failed',
+      reply: String(res.reply || ''),
+      error: String(res.error || res.reply || 'delivery failed'),
+      reason: String(res.reason || ''),
+    };
+  }
+  if (status === 'ambiguous' || status === 'queued' || status === 'claimed' || status === 'canonical') {
+    return { kind: 'retain', status };
+  }
+  return { kind: 'retain', status: undefined };
+}
+
+/** 每个 sender 的 pending envelope：canonical queued 后目标网关不回终态，
+ *  后续 drain 用同一 id 重拨；只有 postReply 成功才从 pending 移除。 */
+const pendingRelays = new Map<string, Map<string, RelayEnvelope>>();
+
+/** 已向目标网关发起过 deliver 的 envelope。即使响应丢失，目标侧可能已经
+ *  committed admission / terminal；此后 sender/target 断连只是 transport
+ *  状态未知，不能再写 `runtime_offline` terminal 顶掉真实回执。 */
+const attemptedRelays = new Set<string>();
+
+function relayAttemptKey(senderId: string, envelopeId: string): string {
+  return `${senderId}::${envelopeId}`;
+}
+
+function pendingRelaysFor(senderId: string): Map<string, RelayEnvelope> {
+  const pending = pendingRelays.get(senderId) || new Map<string, RelayEnvelope>();
+  pendingRelays.set(senderId, pending);
+  return pending;
+}
+
 /** 本地（主）连接的稳定 id */
 export const LOCAL_CONNECTION_ID = 'local';
 
@@ -219,7 +306,19 @@ async function drainRelayOutboxes(): Promise<void> {
         continue;
       }
 
+      // 先把本拍 claim 到的信封并入 pending；canonical queued/claimed 的信封
+      // 已被发送方 claim，下一拍 drain 不会再从 outbox 返回。
+      const pending = pendingRelaysFor(sender.id);
       for (const envelope of envelopes) {
+        const envelopeId = String(envelope?.id || '');
+        if (envelopeId && !pending.has(envelopeId)) {
+          pending.set(envelopeId, structuredClone(envelope));
+        }
+      }
+
+      // claimed-but-unACKed 的信封每拍重拨；同 ID 目标网关按持久 admission
+      // 幂等，不会二次注入。
+      for (const envelope of pending.values()) {
         const envelopeId = String(envelope?.id || '');
         if (!envelopeId) continue;
         const target = byId.get(String(envelope?.target_connection || ''));
@@ -233,12 +332,17 @@ async function drainRelayOutboxes(): Promise<void> {
         const postReply = async (payload: { error?: string; reason?: string; reply?: string }) => {
           try {
             await requestForBot(routeOf(sender), 'bot_relay.reply', { id: envelopeId, ...payload });
+            pending.delete(envelopeId);
+            attemptedRelays.delete(relayAttemptKey(sender.id, envelopeId));
           } catch {
-            // 发送方网关不可达——其 waiter 按 900s 超时与提示收场
+            // 发送方网关不可达——保留 pending，下一拍重试回执
           }
         };
 
         if (!target) {
+          // 一旦已向目标发起过 deliver，断连不能被判成 runtime_offline：
+          // 目标可能已经 queued/terminal，只是结果还没回来。
+          if (attemptedRelays.has(relayAttemptKey(sender.id, envelopeId))) continue;
           await postReply({
             error: `connection '${envelope?.target_connection}' is not connected to this Desktop right now`,
             reason: 'runtime_offline',
@@ -247,38 +351,77 @@ async function drainRelayOutboxes(): Promise<void> {
         }
 
         try {
-          const res = await requestForBot<{ reply?: string }>(
+          const fromProfile = String(envelope?.from_profile || '');
+          const fromHandle = String(envelope?.from_handle || '');
+          // canonical author 同时保留 from_*：新网关据此走 queued/claimed
+          // admission 协议；旧 ELEVE 网关忽略 author 但仍能读 from_*。
+          const author = fromProfile
+            ? {
+                id: `bot:${sender.id}/${fromProfile}`,
+                name: fromHandle || fromProfile,
+                is_bot: true,
+                origin: sender.id,
+              }
+            : undefined;
+          attemptedRelays.add(relayAttemptKey(sender.id, envelopeId));
+          const res = await requestForBot<RelayDeliverResult>(
             routeOf(target),
             'bot_relay.deliver',
             {
+              // 稳定投递身份：目标网关按同 ID 做持久 admission；重试不新开一轮。
+              id: envelopeId,
               profile: String(envelope?.target_profile || ''),
               message: String(envelope?.message || ''),
               // 🔴 round-113：relayed DM 的作者一律带 origin（**本机 "local" 也带**）
               // ——对齐 Hermes bot_relay.deliver 的 from_connection
               //（*"a relayed DM always crosses gateways"*）。目标网关据此把归属
               // 前缀改写成 `@handle@connection`，收件方回信不再错投给本机同名 agent。
-              from_profile: String(envelope?.from_profile || ''),
-              from_handle: String(envelope?.from_handle || ''),
+              from_profile: fromProfile,
+              from_handle: fromHandle,
               from_connection: sender.id,
+              ...(author ? { author } : {}),
             },
             RELAY_DELIVER_TIMEOUT_MS,
           );
-          await postReply({ reply: String(res?.reply || '') });
-          // 🔴 round-104：一次成功交互清除该行的 attention 徽标（对齐 Hermes）
-          clearBotAttention(attentionTarget);
+          const settle = settleRelayDeliveryResult(res, envelopeId);
+          if (settle.kind === 'retain' || settle.kind === 'retain_unidentified') {
+            if (settle.status === 'ambiguous') {
+              noteBotAttention(attentionTarget, 'unknown_execution', 'unknown delivery execution; retained for recovery');
+            } else if (settle.kind === 'retain_unidentified') {
+              noteBotAttention(attentionTarget, 'unknown', 'Delivery identity unavailable; retained for recovery');
+            }
+            continue;
+          }
+          if (settle.status === 'failed') {
+            noteBotAttention(attentionTarget, settle.reason || 'delivery failed', settle.error || settle.reason || 'delivery failed');
+          } else {
+            // 🔴 round-104：一次成功交互清除该行的 attention 徽标（对齐 Hermes）
+            clearBotAttention(attentionTarget);
+          }
+          await postReply({
+            ...(settle.status === 'settled' ? { reply: settle.reply } : {}),
+            ...(settle.status === 'failed' ? { error: settle.error } : {}),
+            ...(settle.reason ? { reason: settle.reason } : {}),
+          });
         } catch (error) {
           // typed reason 编码在后端错误文本 `[reason=xxx]` 后缀里——解析出来
           // 转成结构化 reason（发送 agent 按类分支：auth/rate limit/offline）
           const msg = error instanceof Error ? error.message : String(error);
           const m = /\[reason=([a-z_]+)\]/.exec(msg);
           const reason = m?.[1] || '';
-          await postReply({ error: msg, ...(m ? { reason } : {}) });
+          // transport exception 可能发生在 committed admission 之后；无 reason
+          // 或 runtime_unavailable 时保留信封等待 recovery，不写终态 failed。
+          if (!reason || reason === 'runtime_unavailable') {
+            noteBotAttention(attentionTarget, reason || 'unknown', msg || String(error));
+            continue;
+          }
+          await postReply({ error: msg, reason });
           // 🔴 round-104：只对"需要用户介入"的类别置位行级告警
           // （agent_blocked / provider_auth_or_access / provider_quota_limit /
           //  missing_config）；transient（rate_limit / server_error /
           //  delivery_timeout / runtime_offline）由 noteBotAttention 内部白名单
           //  静默忽略——对齐 Hermes `BOT_ATTENTION_CLASSES`。
-          if (reason) noteBotAttention(attentionTarget, reason, msg);
+          noteBotAttention(attentionTarget, reason, msg);
         }
       }
     }

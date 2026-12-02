@@ -9,6 +9,7 @@ import { SectionCard, SettingRow, SettingField, SettingsSaveBar } from './Settin
 import { selectCls } from '@/lib/ui-styles';
 import MemoryPanel from '../MemoryPanel';
 import { setSettingsDirty } from '../../store/settings-dirty';
+import SettingsLoadFailure from './SettingsLoadFailure';
 
 /**
  * MemorySettings — 记忆与上下文设置
@@ -34,6 +35,7 @@ export default function MemorySettings({ onSaved, currentProfile }: { onSaved?: 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     loadConfig();
@@ -46,12 +48,14 @@ export default function MemorySettings({ onSaved, currentProfile }: { onSaved?: 
       const memory = bc.memory || {};
       const compression = bc.compression || {};
 
+      setLoadFailed(false);
       setConfig({
         memory_enabled: memory.memory_enabled ?? true,
         user_profile_enabled: memory.user_profile_enabled ?? true,
-        // 跟随配置走：config.get 返回后端已应用默认值（default_memory_char_limit=2200 / default_user_char_limit=1375）的完整配置，前端不硬编码兜底
-        memory_char_limit: memory.memory_char_limit,
-        user_char_limit: memory.user_char_limit,
+        // 对齐后端 default_memory_char_limit=2200 / default_user_char_limit=1375；
+        // 即使后端字段缺失也保持合法数值，避免受控输入显示 undefined。
+        memory_char_limit: memory.memory_char_limit ?? 2200,
+        user_char_limit: memory.user_char_limit ?? 1375,
         // 后端键名 provider（空串 = builtin，对齐 Hermes memory.provider 语义）
         memory_provider: memory.provider || 'builtin',
         compression_enabled: compression.enabled ?? true,
@@ -65,6 +69,7 @@ export default function MemorySettings({ onSaved, currentProfile }: { onSaved?: 
       });
       setLoaded(true);
     } catch {
+      setLoadFailed(true);
       setLoaded(true);
     }
     setLoading(false);
@@ -76,6 +81,10 @@ export default function MemorySettings({ onSaved, currentProfile }: { onSaved?: 
   };
 
   const handleSave = async () => {
+    if (loadFailed) {
+      notifyError(new Error('未能读取现有记忆配置'), '保存失败');
+      return;
+    }
     setSaving(true);
     try {
       await call('update_config', {
@@ -110,6 +119,7 @@ export default function MemorySettings({ onSaved, currentProfile }: { onSaved?: 
 
   return (
     <div className="max-w-2xl">
+      {loadFailed && <SettingsLoadFailure onRetry={() => void loadConfig()} />}
       {/* 记忆数据 — 侧边栏记忆面板合并至此（当前 Agent 的记忆内容总览） */}
       <MemoryPanel currentProfile={currentProfile} />
 
@@ -206,7 +216,7 @@ export default function MemorySettings({ onSaved, currentProfile }: { onSaved?: 
 
       {/* 保存按钮 */}
       <SettingsSaveBar>
-        <Button variant="default" size="sm" disabled={saving} onClick={handleSave}>
+        <Button variant="default" size="sm" disabled={saving || loadFailed} onClick={handleSave}>
           {saving ? '保存中…' : '保存配置'}
         </Button>
       </SettingsSaveBar>

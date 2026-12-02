@@ -1,7 +1,8 @@
 import { useEffect, useState, useCallback } from 'react';
-import { ChevronRight, KeyRound, Zap, SlidersHorizontal, Image as ImageIcon } from 'lucide-react';
+import { ChevronDown, ChevronRight, KeyRound, Zap, SlidersHorizontal, Image as ImageIcon } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { Switch } from '../ui/switch';
 import {
   getProvidersDirectory,
   selectMediaProvider,
@@ -27,11 +28,13 @@ import {
 /**
  * 媒体服务商连接与生成参数。
  * 模型选择统一在「模型 → 媒体生成」；这里不重复展示模型目录。
- * 图床由生图方式推导：异步开启、同步关闭，避免两个控件写入冲突配置。
+ * 「生图方式」只写 Agent 专用 image_gen.mode；全局图床开关单独放在高级设置，
+ * 避免一个作用域的选择静默改写另一个作用域的能力。
  */
 export default function MediaProviderSection() {
   const [dir, setDir] = useState<ProvidersDirectoryResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [dirError, setDirError] = useState<string | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -43,60 +46,88 @@ export default function MediaProviderSection() {
   const [removingKey, setRemovingKey] = useState(false);
   const [mxChannel, setMxChannel] = useState('default');
   const [mxLinkMode, setMxLinkMode] = useState('sync');
+  const [mxHostEnabled, setMxHostEnabled] = useState(true);
   const [mxTier, setMxTier] = useState('AUTO');
   const [mxQuality, setMxQuality] = useState('medium');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [settingsLoadError, setSettingsLoadError] = useState<string | null>(null);
+  const [settingsReloadToken, setSettingsReloadToken] = useState(0);
   const [settingSaving, setSettingSaving] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
+  const [credsLoaded, setCredsLoaded] = useState(false);
+  const [credsError, setCredsError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
-    const d = await getProvidersDirectory();
-    setDir(d);
-    setLoading(false);
+    setDirError(null);
+    try {
+      setDir(await getProvidersDirectory());
+    } catch (e: any) {
+      setDir(null);
+      setDirError(e?.message || '读取媒体服务商失败');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   const loadCreds = useCallback(async () => {
-    const list = await getMediaCredentials();
-    const map: Record<string, MediaCredentialStatus> = {};
-    for (const p of list) map[p.id] = p;
-    setCredStatus(map);
+    setCredsLoaded(false);
+    setCredsError(null);
+    try {
+      const list = await getMediaCredentials();
+      const map: Record<string, MediaCredentialStatus> = {};
+      for (const p of list) map[p.id] = p;
+      setCredStatus(map);
+    } catch (e: any) {
+      setCredStatus({});
+      setCredsError(e?.message || '读取 API Key 状态失败');
+    } finally {
+      setCredsLoaded(true);
+    }
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  // 每次打开都重新读取，加载完成前禁止编辑，避免旧值覆盖新配置。
+  // 每次打开都重新读取；读取失败时阻断保存，避免用默认值覆盖真实配置。
   useEffect(() => {
     if (!dialogOpen) return;
     setSettingsLoaded(false);
+    setSettingsLoadError(null);
     setSettingsSaved(false);
+    setAdvancedOpen(false);
     setKeyDraft('');
     setMxChannel('default');
     setMxLinkMode('sync');
+    setMxHostEnabled(true);
     setMxTier('AUTO');
     setMxQuality('medium');
     void loadCreds();
     let cancelled = false;
     (async () => {
-      const [channel, hostEnabled, linkMode, tier, quality] = await Promise.all([
-        getMediaConfigValue('image_gen.mxapi.channel'),
-        getMediaConfigValue('image_gen.image_host.enabled'),
-        getMediaConfigValue('image_gen.mode'),
-        getMediaConfigValue('image_gen.tier'),
-        getMediaConfigValue('image_gen.quality'),
-      ]);
-      if (cancelled) return;
-      if (typeof channel === 'string' && channel) setMxChannel(channel);
-      if (linkMode === 'sync' || hostEnabled === false) setMxLinkMode('sync');
-      else if (linkMode === 'async') setMxLinkMode('async');
-      if (typeof tier === 'string' && ['AUTO', '1K', '2K', '4K'].includes(tier)) setMxTier(tier);
-      if (typeof quality === 'string' && ['low', 'medium', 'high', 'auto'].includes(quality)) setMxQuality(quality);
-      setSettingsLoaded(true);
+      try {
+        const [channel, hostEnabled, linkMode, tier, quality] = await Promise.all([
+          getMediaConfigValue('image_gen.mxapi.channel'),
+          getMediaConfigValue('image_gen.image_host.enabled'),
+          getMediaConfigValue('image_gen.mode'),
+          getMediaConfigValue('image_gen.tier'),
+          getMediaConfigValue('image_gen.quality'),
+        ]);
+        if (cancelled) return;
+        if (typeof channel === 'string' && channel) setMxChannel(channel);
+        if (linkMode === 'async') setMxLinkMode('async');
+        if (typeof hostEnabled === 'boolean') setMxHostEnabled(hostEnabled);
+        if (typeof tier === 'string' && ['AUTO', '1K', '2K', '4K'].includes(tier)) setMxTier(tier);
+        if (typeof quality === 'string' && ['low', 'medium', 'high', 'auto'].includes(quality)) setMxQuality(quality);
+        setSettingsLoaded(true);
+      } catch (e: any) {
+        if (!cancelled) setSettingsLoadError(e?.message || '读取生图配置失败');
+      }
     })();
     return () => { cancelled = true; };
-  }, [dialogOpen, loadCreds]);
+  }, [dialogOpen, loadCreds, settingsReloadToken]);
 
   const pick = async (usage: 'image' | 'video', provider: string) => {
     setSaving(`${usage}:${provider}`);
@@ -143,28 +174,37 @@ export default function MediaProviderSection() {
   };
 
   const saveMxSettings = async () => {
+    if (!settingsLoaded || settingsLoadError) return;
+    const entries: Array<[string, unknown]> = [
+      ['image_gen.mxapi.channel', mxChannel],
+      ['image_gen.mode', mxLinkMode],
+      ['image_gen.image_host.enabled', mxHostEnabled],
+      ['image_gen.tier', mxTier],
+      ['image_gen.quality', mxQuality],
+    ];
     setSettingSaving(true);
     setSettingsSaved(false);
     setError(null);
+    let saved = 0;
     try {
-      await setMediaConfigValue('image_gen.mxapi.channel', mxChannel);
-      await setMediaConfigValue('image_gen.mode', mxLinkMode);
-      // 图床不再是第二套链路开关：仅异步链路需要它。
-      await setMediaConfigValue('image_gen.image_host.enabled', mxLinkMode === 'async');
-      await setMediaConfigValue('image_gen.tier', mxTier);
-      await setMediaConfigValue('image_gen.quality', mxQuality);
+      for (const [key, value] of entries) {
+        await setMediaConfigValue(key, value);
+        saved += 1;
+      }
       setSettingsSaved(true);
     } catch (e: any) {
-      setError(e?.message || '保存生图参数失败');
+      setError(`${e?.message || '保存生图参数失败'}（已保存 ${saved}/${entries.length} 项，请重试）`);
     } finally {
       setSettingSaving(false);
     }
   };
 
-  const mediaProviders = (dir?.providers || []).filter(
+  const allMediaProviders = (dir?.providers || []).filter(
     (p) => p.domains.image.length > 0 || p.domains.video.length > 0,
   );
-  const eleveProvider = mediaProviders.find((p) => p.id === 'eleve') || null;
+  const eleveProvider = allMediaProviders.find((p) => p.id === 'eleve') || null;
+  // 当前后端只开放 ELEVE 媒体预设；只渲染能正确配置的对象，避免第二张卡打开错弹窗。
+  const mediaProviders = eleveProvider ? [eleveProvider] : [];
   const mxapiStatus = credStatus['mxapi'];
 
   const renderEngineRow = (
@@ -193,17 +233,31 @@ export default function MediaProviderSection() {
     );
   };
 
+  const hasEngineRows = Boolean(
+    eleveProvider && (eleveProvider.domains.image.length > 0 || eleveProvider.domains.video.length > 0),
+  );
+
   return (
     <div className="mt-2 space-y-2.5 border-t border-[var(--ui-stroke-quaternary)] pt-5">
       <div className="flex items-center gap-2">
-        <span className="text-[13px] font-semibold text-foreground">媒体生成</span>
-        <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-          {mediaProviders.length} 家
-        </span>
+        <span className="text-[13px] font-semibold text-foreground">媒体服务</span>
+        {mediaProviders.length > 1 && (
+          <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+            {mediaProviders.length} 家
+          </span>
+        )}
       </div>
 
       {loading && <p className="text-[11px] text-muted-foreground">加载中…</p>}
-      {!loading && mediaProviders.length === 0 && (
+      {!loading && dirError && (
+        <div role="alert" className="flex items-center gap-2 text-[11px] text-destructive">
+          <span className="min-w-0 flex-1">{dirError}</span>
+          <button type="button" className="shrink-0 underline underline-offset-2" onClick={() => void load()}>
+            重试
+          </button>
+        </div>
+      )}
+      {!loading && !dirError && mediaProviders.length === 0 && (
         <p className="text-[11px] text-muted-foreground">暂无媒体服务商</p>
       )}
 
@@ -250,6 +304,18 @@ export default function MediaProviderSection() {
           </DialogHeader>
 
           {error && <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p>}
+          {settingsLoadError && (
+            <div role="alert" className="flex items-center gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              <span className="min-w-0 flex-1">{settingsLoadError}，已禁止保存以免覆盖现有配置。</span>
+              <button
+                type="button"
+                className="shrink-0 underline underline-offset-2"
+                onClick={() => setSettingsReloadToken((value) => value + 1)}
+              >
+                重试
+              </button>
+            </div>
+          )}
 
           <div className="space-y-4">
             <SectionCard
@@ -258,7 +324,13 @@ export default function MediaProviderSection() {
               title="API Key"
               desc="用于生图和生视频，画布共用。"
               headerTrailing={
-                mxapiStatus?.configured ? (
+                credsError ? (
+                  <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-destructive/10 px-2 py-0.5 text-[10px] font-medium text-destructive">
+                    状态读取失败
+                  </span>
+                ) : !credsLoaded ? (
+                  <span className="shrink-0 text-[10px] text-muted-foreground">读取中…</span>
+                ) : mxapiStatus?.configured ? (
                   <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-success/10 px-2 py-0.5 text-[10px] font-medium text-success">
                     <span className="size-1.5 rounded-full bg-success" />
                     {mxapiStatus.masked}
@@ -308,10 +380,12 @@ export default function MediaProviderSection() {
               </div>
             </SectionCard>
 
-            <SectionCard className="mb-0" icon={Zap} title="生成引擎">
-              {renderEngineRow('image', '生图', eleveProvider?.domains.image || [])}
-              {renderEngineRow('video', '生视频', eleveProvider?.domains.video || [])}
-            </SectionCard>
+            {hasEngineRows && (
+              <SectionCard className="mb-0" icon={Zap} title="生成引擎">
+                {renderEngineRow('image', '生图', eleveProvider?.domains.image || [])}
+                {renderEngineRow('video', '生视频', eleveProvider?.domains.video || [])}
+              </SectionCard>
+            )}
 
             <SectionCard
               className="mb-0"
@@ -319,7 +393,7 @@ export default function MediaProviderSection() {
               title="生图参数"
               desc="生成模型在「模型 → 媒体生成」中选择。"
             >
-              <SettingRow label="生图方式">
+              <SettingRow label="生图方式" desc="仅影响 Agent 生图工具，画布节点单独设置。">
                 <div className="w-48">
                   <select
                     aria-label="生图方式"
@@ -381,17 +455,37 @@ export default function MediaProviderSection() {
                   </select>
                 </div>
               </SettingRow>
+              <div>
+                <button
+                  type="button"
+                  aria-expanded={advancedOpen}
+                  onClick={() => setAdvancedOpen((value) => !value)}
+                  className="flex w-full items-center justify-between px-4 py-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-[var(--ui-row-hover-background)] hover:text-foreground"
+                >
+                  高级设置
+                  <ChevronDown size={14} className={`transition-transform ${advancedOpen ? 'rotate-180' : ''}`} />
+                </button>
+                {advancedOpen && (
+                  <SettingRow label="图床加速" desc="全局生效；关闭后画布与 Agent 的异步链路都会直连。">
+                    <Switch
+                      checked={mxHostEnabled}
+                      disabled={!settingsLoaded || settingSaving}
+                      onCheckedChange={(checked: boolean) => { setMxHostEnabled(checked); setSettingsSaved(false); }}
+                    />
+                  </SettingRow>
+                )}
+              </div>
             </SectionCard>
           </div>
 
           <div className="sticky bottom-0 -mx-4 flex items-center justify-between gap-3 border-t border-[var(--ui-stroke-quaternary)] bg-[var(--ui-chat-bubble-background)] px-4 py-3">
-            <span className={`text-xs ${settingsSaved ? 'text-success' : 'text-muted-foreground'}`}>
-              {!settingsLoaded ? '正在读取配置…' : settingsSaved ? '已保存' : ''}
+            <span className={`text-xs ${settingsLoadError ? 'text-destructive' : settingsSaved ? 'text-success' : 'text-muted-foreground'}`}>
+              {settingsLoadError ? '读取失败，已禁止保存' : !settingsLoaded ? '正在读取配置…' : settingsSaved ? '已保存' : ''}
             </span>
             <Button
               size="sm"
               onClick={() => void saveMxSettings()}
-              disabled={!settingsLoaded || settingSaving}
+              disabled={!settingsLoaded || settingSaving || Boolean(settingsLoadError)}
             >
               {settingSaving ? '保存中…' : '保存参数'}
             </Button>

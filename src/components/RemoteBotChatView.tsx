@@ -22,12 +22,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Bot, Paperclip, Send, Square, X } from 'lucide-react';
 import { base64FromDataURL, readFileAsDataURL } from '../utils/file';
 import { getRemoteSocket } from '../services/connections';
-import { submitPromptViaWs } from '../lib/prompt-submit';
+import { PromptSubmitError, submitPromptViaWs } from '../lib/prompt-submit';
 import { fetchRemoteSessionHistory, type RemoteChatMessage } from '../utils/api';
 import type { RemoteBotChat } from '../plugins/bots/state';
 import {
   appendRemoteChatDelta, appendRemoteChatMessage, claimRemoteChatState,
-  clearRemoteChatStreaming, remoteChatOwner, setRemoteChatError,
+  clearRemoteChatStreaming, remoteChatOwner, removeRemoteChatMessage, setRemoteChatError,
   setRemoteChatMessages, useRemoteChatState,
 } from '../plugins/bots/remoteChatState';
 import { cn } from '@/lib/utils';
@@ -69,8 +69,12 @@ export default function RemoteBotChatView({
   chatRef.current = chat;
   // 🔴 阶段3 统一：消息/流式/错误状态迁组件外 atom（remoteChatState，owner 键
   // 守卫写入）——draft/sending/optimistic pending 是纯视图局部态，保留 useState/ref
+  const owner = remoteChatOwner(chat.connId, chat.sessionId);
   const remoteState = useRemoteChatState();
-  const { messages, streamingText, error } = remoteState;
+  // 首帧只读取本会话认领的数据；否则切换 chat 时会闪一帧上一会话的消息/流式/错误。
+  const messages = remoteState.owner === owner ? remoteState.messages : [];
+  const streamingText = remoteState.owner === owner ? remoteState.streamingText : null;
+  const error = remoteState.owner === owner ? remoteState.error : null;
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   /** 🔴 2026-10-25：远端私聊图片附件（先在 target 侧 `image.attach_bytes`
@@ -104,7 +108,7 @@ export default function RemoteBotChatView({
    * 🔴 round-120：存 `{id, text}` 而不是裸文本——`id` 要当 React key，必须**唯一**。
    * 此前 id = `` `pending-${text}` ``：连发两条相同文本 → key 冲突（渲染错乱/丢项）。
    */
-  const pendingRef = useRef<Array<{ id: string; text: string }>>([]);
+  const pendingRef = useRef<Array<{ id: string; text: string; matchText?: string }>>([]);
   /** 乐观条目 id 的单调序号（唯一性只在本视图内需要） */
   const pendingSeqRef = useRef(0);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -124,7 +128,9 @@ export default function RemoteBotChatView({
       const serverUserTexts = new Set(
         server.filter((m) => m.role === 'user').map(partsText),
       );
-      pendingRef.current = pendingRef.current.filter((p) => !serverUserTexts.has(p.text));
+      pendingRef.current = pendingRef.current.filter(
+        (p) => !p.matchText || !serverUserTexts.has(p.matchText),
+      );
       const optimistic = pendingRef.current.map(
         (p) => ({ id: p.id, role: 'user', parts: [{ type: 'text', text: p.text }] }) as RemoteChatMessage,
       );
@@ -193,7 +199,6 @@ export default function RemoteBotChatView({
 
   // ── 事件订阅（对齐 Hermes：事件流经 Desktop 持有的 socket 直达）──
   useEffect(() => {
-    const owner = remoteChatOwner(chat.connId, chat.sessionId);
     setAttached([]);
     setInteractions({});
     // 🔴 阶段3：挂载/切换 chat 即认领（reset + 换 owner——旧 chat 状态不残留，
@@ -242,19 +247,24 @@ export default function RemoteBotChatView({
       }
     };
     const unsub = sock.addEventListener(handler);
+    let cancelled = false;
 
     // 订阅 + attach：subscribeSession 在"已连接"时自动发 session.attach；
     // 懒建 socket 尚在连接中 → ensureConnected 后补发（重连 re-attach 由
     // attachedSessions 注册表自动处理）。
     sock.subscribeSession(sid);
     void sock.ensureConnected(10_000).then((ok) => {
-      if (ok) {
-        sock.sendRpc(WsMethod.SESSION_ATTACH, { session_id: sid }).catch(() => {});
-      }
+      if (cancelled || !ok) return;
+      sock.sendRpc(WsMethod.SESSION_ATTACH, { session_id: sid }).catch((e) => {
+        if (!cancelled) {
+          setRemoteChatError(owner, e instanceof Error ? e.message : '订阅会话失败');
+        }
+      });
     });
 
     void load();
     return () => {
+      cancelled = true;
       unsub();
       // 从注册表移除（重连不再 re-attach）；不发 detach RPC——与主客户端
       // detachSession 同款语义（LRU 注册表纯本地）
@@ -299,6 +309,13 @@ export default function RemoteBotChatView({
       role: 'user',
       parts: [{ type: 'text', text: display }],
     });
+    const rollback = () => {
+      pendingRef.current = pendingRef.current.filter((p) => p.id !== pendingId);
+      removeRemoteChatMessage(owner, pendingId);
+      setDraft((cur) => cur || text);
+      setAttached((cur) => [...files, ...cur]);
+    };
+    const clientEventId = crypto.randomUUID();
     try {
       const sock = getRemoteSocket(chat.connId);
       const refs: string[] = [];
@@ -331,19 +348,31 @@ export default function RemoteBotChatView({
           }
         }
       }
-      // 🔴 阶段2 统一：prompt.submit 公共骨架（ensureConnected + steer/queued
-      // outcome toast + 新会话回调）——协议与单视图/宫格同源，此前独立实现
-      // 无 outcome 消费。流式/回包全部经事件监听器到达（上方 handler），零轮询
+      // prompt.submit 的 resolve 表示服务端已接受/排队，不是等待整轮完成。
       const promptText = [text, ...refs].filter(Boolean).join('\n\n') || '（附件）';
-      void submitPromptViaWs(
-        sock,
-        { text: promptText, sessionId: chat.sessionId },
-      ).catch((e) => {
-        setRemoteChatError(owner, `发送失败：${e instanceof Error ? e.message : String(e)}`);
-      });
+      pendingRef.current = pendingRef.current.map((p) =>
+        p.id === pendingId ? { ...p, matchText: promptText } : p,
+      );
+      await submitPromptViaWs(sock, { text: promptText, sessionId: chat.sessionId, clientEventId });
     } catch (e) {
-      setRemoteChatError(owner, `附件上传失败：${e instanceof Error ? e.message : String(e)}`);
-      setAttached(files);
+      const definiteFailure = !(e instanceof PromptSubmitError)
+        || e.phase === 'connect'
+        || e.serverRejected;
+      if (definiteFailure) {
+        // 附件失败、预连接失败或服务端明确拒绝：确定未受理，安全恢复草稿。
+        rollback();
+        setRemoteChatError(owner, `发送失败：${e instanceof Error ? e.message : String(e)}`);
+      } else {
+        // RPC 超时/断连不等于未发送。先按实际 promptText 重读权威历史；
+        // 仍无回执时保留 optimistic 并标记 unknown，不诱导重复发送。
+        await load();
+        if (pendingRef.current.some((p) => p.id === pendingId)) {
+          setRemoteChatError(
+            owner,
+            `发送结果未确认：${e instanceof Error ? e.message : String(e)}。请重连后核对历史，勿直接重发`,
+          );
+        }
+      }
     } finally {
       setSending(false);
     }
