@@ -453,6 +453,8 @@ function BotsRoomView({ room, roster, onBack }: {
 
   const refresh = useCallback(async () => {
     const PAGE = 200;
+    const startedRoomId = roomRef.current.room_id;
+    const isCurrentRoom = () => roomRef.current.room_id === startedRoomId;
     const initial = latestSeq.current === 0;
     if (initial) {
       setHistoryLoading(true);
@@ -465,42 +467,47 @@ function BotsRoomView({ room, roster, onBack }: {
         // 最旧往前搬：长房间要么逐页补齐（几十次串行请求），要么把游标推到
         // 全局 MAX 造成中间段永久不可达。
         const { events: page, latest_seq, has_more } = await fetchBotRoomEvents(
-          roomRef.current.room_id,
+          startedRoomId,
           { beforeSeq: 0, limit: PAGE },
         );
+        if (!isCurrentRoom()) return;
         if (page.length) {
           // 🔴 2026-09-15：`oldestSeq` 由 `events[0].seq` 统一派生（见上方 effect），
           // 这里不再各自写一次（裁剪/合并路径也都要同步它，只有一个写者才不漂移）
           mergeEvents(page);
         }
-        // tail 窗口不是完整的未决交互真值；用 driver_status.pending_actions
-        // 精确找回窗口外的 request，恢复房间卡和侧栏徽标。
-        try {
-          const pendingIds = await fetchBotRoomPendingInteractionIds(roomRef.current.room_id);
-          const recovered = await loadMissingPendingInteractionEvents({
-            requestIds: pendingIds,
-            initialEvents: page,
-            fetchPage: (beforeSeq) => fetchBotRoomEvents(roomRef.current.room_id, {
-              beforeSeq,
-              limit: PAGE,
-            }),
-          });
-          if (recovered.length) mergeEvents(recovered);
-        } catch {
-          // 老后端/状态读取失败不阻断已取得的房间历史；实时 request 仍会入流。
-        }
         // tail 页本身即最新一页 → 游标直接对齐全局 latest，**无缺口**
         latestSeq.current = Math.max(latestSeq.current, latest_seq);
         setHasOlder(has_more);
+
+        // tail 窗口不是完整的未决交互真值；后台用 driver_status.pending_actions
+        // 找回窗口外的 request。不能阻塞首屏，且回捞结果只允许写回本房间。
+        void (async () => {
+          try {
+            const pendingIds = await fetchBotRoomPendingInteractionIds(startedRoomId);
+            const recovered = await loadMissingPendingInteractionEvents({
+              requestIds: pendingIds,
+              initialEvents: page,
+              fetchPage: (beforeSeq) => fetchBotRoomEvents(startedRoomId, {
+                beforeSeq,
+                limit: PAGE,
+              }),
+            });
+            if (recovered.length && isCurrentRoom()) mergeEvents(recovered);
+          } catch {
+            // 老后端/状态读取失败不阻断已取得的房间历史；实时 request 仍会入流。
+          }
+        })();
         return;
       }
       // 增量：只拉游标之后的新事件，逐页追平（正常情况下 0~几条，一次即止）
       for (let page = 0; page < 20; page++) {
         const before = latestSeq.current;
-        const { events: fresh, has_more } = await fetchBotRoomEvents(roomRef.current.room_id, {
+        const { events: fresh, has_more } = await fetchBotRoomEvents(startedRoomId, {
           sinceSeq: before,
           limit: PAGE,
         });
+        if (!isCurrentRoom()) return;
         const maxSeq = fresh.reduce((m, e) => Math.max(m, e.seq), before);
         latestSeq.current = maxSeq;
         if (fresh.length) mergeEvents(fresh);
@@ -510,11 +517,11 @@ function BotsRoomView({ room, roster, onBack }: {
         if ((!has_more && fresh.length < PAGE) || maxSeq <= before) break;
       }
     } catch (e) {
-      if (initial) {
+      if (initial && isCurrentRoom()) {
         setHistoryError(`群聊消息加载失败：${e instanceof Error ? e.message : String(e)}`);
       }
     } finally {
-      if (initial) setHistoryLoading(false);
+      if (initial && isCurrentRoom()) setHistoryLoading(false);
     }
   }, [mergeEvents]);
 

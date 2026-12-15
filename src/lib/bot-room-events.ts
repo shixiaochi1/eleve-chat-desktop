@@ -125,12 +125,15 @@ export function retainLoadedEvents(
 }
 
 /** 按权威 pending request_id 向前找回未进入首屏 tail 的交互请求。
- *  只返回所需请求事件，不把中间历史全部塞进有界视图。 */
+ *  只返回所需请求事件，不把中间历史全部塞进有界视图。
+ *  预算同时限制页数和耗时：历史里已消失的 stale request_id 不能拖住无限分页。 */
 export async function loadMissingPendingInteractionEvents(input: {
   requestIds: Iterable<string>;
   initialEvents: BotRoomEvent[];
   fetchPage: (beforeSeq: number) => Promise<{ events: BotRoomEvent[]; has_more: boolean }>;
   maxPages?: number;
+  timeBudgetMs?: number;
+  now?: () => number;
 }): Promise<BotRoomEvent[]> {
   const wanted = new Set([...input.requestIds].filter(Boolean));
   if (!wanted.size) return [];
@@ -147,7 +150,11 @@ export async function loadMissingPendingInteractionEvents(input: {
     ? Math.min(...input.initialEvents.map((event) => event.seq))
     : 0;
   const maxPages = input.maxPages ?? 100;
+  const timeBudgetMs = input.timeBudgetMs ?? 5000;
+  const now = input.now ?? Date.now;
+  const startedAt = now();
   for (let page = 0; page < maxPages && recovered.size < wanted.size; page++) {
+    if (now() - startedAt >= timeBudgetMs) break;
     const result = await input.fetchPage(beforeSeq);
     collect(result.events);
     if (!result.has_more || !result.events.length) break;

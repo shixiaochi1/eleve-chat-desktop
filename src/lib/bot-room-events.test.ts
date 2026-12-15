@@ -210,4 +210,24 @@ describe('loadMissingPendingInteractionEvents — 权威未决卡恢复', () => 
     expect(pages).toBe(1);
     expect(recovered).toEqual([]);
   });
+
+  it('历史中已消失的 request_id 受时间预算限制，不会跑满页数上限', async () => {
+    let pages = 0;
+    let now = 0;
+    const recovered = await loadMissingPendingInteractionEvents({
+      requestIds: ['stale-id'],
+      initialEvents: [],
+      maxPages: 100,
+      timeBudgetMs: 100,
+      now: () => now,
+      fetchPage: async () => {
+        pages += 1;
+        now += 60;
+        const seq = 10_000 - pages * 10;
+        return { events: [ev(seq), ev(seq + 1)], has_more: true };
+      },
+    });
+    expect(pages).toBe(2);
+    expect(recovered).toEqual([]);
+  });
 });

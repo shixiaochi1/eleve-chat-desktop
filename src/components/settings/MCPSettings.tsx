@@ -22,6 +22,7 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
 import { SectionCard, SettingsSaveBar } from './SettingBlocks';
+import SettingsLoadFailure from './SettingsLoadFailure';
 import {
   Plus, Trash2, ToggleLeft, ToggleRight, RefreshCw,
   Code2, Server, SlidersHorizontal,
@@ -54,6 +55,7 @@ interface MCPConfigEntry {
 export default function MCPSettings({ currentProfile }: { currentProfile?: string }) {
   const [servers, setServers] = useState<MCPServer[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   // 🔴 2026-11-13：补 url/transport——远程 MCP（HTTP/SSE）此前只能靠 JSON 编辑器手写
   const [newServer, setNewServer] = useState<{ name: string; command: string; args: string; url: string; transport: string; env: string }>({ name: '', command: '', args: '', url: '', transport: 'http', env: '' });
@@ -75,6 +77,8 @@ export default function MCPSettings({ currentProfile }: { currentProfile?: strin
   }, [currentProfile]);
 
   const loadServers = async () => {
+    setLoading(true);
+    setLoadFailed(false);
     try {
       const cfg = await call('get_config', {});
       const mcpServers = cfg?.mcp_servers || cfg?.mcp?.servers || {};
@@ -92,6 +96,8 @@ export default function MCPSettings({ currentProfile }: { currentProfile?: strin
       setJsonContent(JSON.stringify(mcpServers, null, 2));
     } catch {
       setServers([]);
+      setRawServers({});
+      setLoadFailed(true);
     }
     await loadStatuses();
     setLoading(false);
@@ -253,6 +259,7 @@ export default function MCPSettings({ currentProfile }: { currentProfile?: strin
     <div className="max-w-2xl">
       {/* 服务器请求用户输入的待办（无待办时不占版面） */}
       <ElicitationInbox />
+      {loadFailed && <SettingsLoadFailure onRetry={() => void loadServers()} />}
       <SectionCard
         icon={Server}
         title="MCP Server"
@@ -260,7 +267,7 @@ export default function MCPSettings({ currentProfile }: { currentProfile?: strin
         headerTrailing={
           <div className="flex shrink-0 items-center gap-2">
             <span className="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
-              {servers.length} 已配置
+              {loadFailed ? '读取失败' : `${servers.length} 已配置`}
             </span>
             <Button variant="ghost" size="icon-xs" onClick={handleReload} disabled={reloading} title="重载所有 MCP">
               <RefreshCw size={14} className={reloading ? 'animate-spin' : ''} />
@@ -293,6 +300,10 @@ export default function MCPSettings({ currentProfile }: { currentProfile?: strin
                 取消
               </Button>
             </div>
+          </div>
+        ) : loadFailed ? (
+          <div className="px-4 py-6 text-center">
+            <p className="text-xs text-muted-foreground">暂无法显示 MCP Server 配置，请重试读取。</p>
           </div>
         ) : servers.length === 0 ? (
           <div className="px-4 py-6 text-center">
